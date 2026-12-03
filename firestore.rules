@@ -1,0 +1,143 @@
+rules_version = '2';
+
+// MemoraQ — Firestore security rules.
+//
+// · Each account (Google session) can only read and write its own space, users/{uid}/**.
+// · An API key (apiKeys/{key}) belongs to one account and defines, per resource, which actions it
+//   allows (read, create, update, delete). It can be disabled or expire at any time.
+// · API clients start an anonymous session and link it to a key in apiSessions/{anonymous uid}.
+//   From then on, EVERY read and write is checked against the key: it must exist, be active, not be
+//   expired, belong to the account that owns the data and grant that action.
+//   There are no servers: these rules are all of the API's security.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAnonymous() {
+      return request.auth.token.firebase.sign_in_provider == 'anonymous';
+    }
+
+    // A person with their (Google) account, not an API session.
+    function isAccount() {
+      return signedIn() && !isAnonymous();
+    }
+
+    function isOwner(uid) {
+      return isAccount() && request.auth.uid == uid;
+    }
+
+    function keyPath(key) {
+      return /databases/$(database)/documents/apiKeys/$(key);
+    }
+
+    function sessionPath() {
+      return /databases/$(database)/documents/apiSessions/$(request.auth.uid);
+    }
+
+    function isKeyId(key) {
+      return key is string && key.matches('^mq_[A-Za-z0-9]{40}$');
+    }
+
+    function keyUsable(k) {
+      return k.active == true && (k.expiresAt == null || request.time < k.expiresAt);
+    }
+
+    // Can the current API session perform `action` on resource `res` of account `uid`?
+    function apiCan(uid, res, action) {
+      let k = get(keyPath(get(sessionPath()).data.key)).data;
+      return isAnonymous() && k.uid == uid && keyUsable(k) && action in k.perms[res];
+    }
+
+    function isUserCollection(c) {
+      return c in ['projects', 'tasks', 'tags', 'agenda', 'content'];
+    }
+
+    /* ───────────── Account data ───────────── */
+
+    match /users/{uid} {
+      allow read: if isOwner(uid) || apiCan(uid, 'settings', 'read');
+      allow create: if isOwner(uid)
+        || (apiCan(uid, 'settings', 'update') && request.resource.data.keys().hasOnly(['settings', 'updatedAt']));
+      allow update: if isOwner(uid)
+        || (apiCan(uid, 'settings', 'update')
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['settings', 'updatedAt']));
+      allow delete: if isOwner(uid);
+
+      match /{collection}/{docId} {
+        allow read: if isUserCollection(collection) && (isOwner(uid) || apiCan(uid, collection, 'read'));
+        allow create: if isUserCollection(collection) && (isOwner(uid) || apiCan(uid, collection, 'create'));
+        allow update: if isUserCollection(collection) && (isOwner(uid) || apiCan(uid, collection, 'update'));
+        allow delete: if isUserCollection(collection) && (isOwner(uid) || apiCan(uid, collection, 'delete'));
+      }
+    }
+
+    /* ───────────── API keys ───────────── */
+
+    match /apiKeys/{key} {
+      function validActions(acts, allowed) {
+        return acts is list && acts.size() <= 4 && acts.hasOnly(allowed);
+      }
+
+      function validPerms(p) {
+        let all = ['read', 'create', 'update', 'delete'];
+        return p is map
+          && p.keys().hasOnly(['projects', 'tasks', 'tags', 'agenda', 'content', 'settings'])
+          && p.keys().hasAll(['projects', 'tasks', 'tags', 'agenda', 'content', 'settings'])
+          && validActions(p.projects, all)
+          && validActions(p.tasks, all)
+          && validActions(p.tags, all)
+          && validActions(p.agenda, all)
+          && validActions(p.content, all)
+          && validActions(p.settings, ['read', 'update']);
+      }
+
+      function validKey(d) {
+        return d.name is string && d.name.size() > 0 && d.name.size() <= 80
+          && d.active is bool
+          && validPerms(d.perms)
+          && (d.expiresAt == null || d.expiresAt is timestamp);
+      }
+
+      function isMine() {
+        return isAccount() && resource.data.uid == request.auth.uid;
+      }
+
+      // The API session linked to this key.
+      function isMySession() {
+        return signedIn() && isAnonymous() && get(sessionPath()).data.key == key;
+      }
+
+      allow get: if isMine() || isMySession();
+      allow list: if isMine();
+      allow create: if isAccount()
+        && isKeyId(key)
+        && request.resource.data.keys().hasOnly(['uid', 'name', 'active', 'perms', 'createdAt', 'updatedAt', 'lastUsedAt', 'expiresAt'])
+        && request.resource.data.keys().hasAll(['uid', 'name', 'active', 'perms', 'expiresAt', 'lastUsedAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.lastUsedAt == null
+        && validKey(request.resource.data);
+      allow update: if (isMine()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'active', 'perms', 'expiresAt', 'updatedAt'])
+          && validKey(request.resource.data))
+        || (isMySession()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastUsedAt'])
+          && request.resource.data.lastUsedAt == request.time);
+      allow delete: if isMine();
+    }
+
+    /* ───────────── API sessions ───────────── */
+
+    // apiSessions/{anonymous uid} = { key, createdAt }. It can only be linked to an active key.
+    match /apiSessions/{sid} {
+      allow get: if signedIn() && request.auth.uid == sid;
+      allow create, update: if signedIn() && isAnonymous() && request.auth.uid == sid
+        && request.resource.data.keys().hasOnly(['key', 'createdAt'])
+        && isKeyId(request.resource.data.key)
+        && keyUsable(get(keyPath(request.resource.data.key)).data);
+      allow delete: if signedIn() && request.auth.uid == sid;
+    }
+  }
+}

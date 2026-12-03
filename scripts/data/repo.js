@@ -1,0 +1,480 @@
+/**
+ * App write layer. Writes straight to Firestore (offline cache and latency
+ * compensation: the UI updates instantly). Business rules (order, cascades,
+ * derived fields) match the ones the API applies.
+ */
+import {
+  arrayRemove,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+} from '../../libs/firebase.js';
+import {
+  agendaItemIdFor,
+  contentIdFor,
+  DEFAULT_PROJECT_ICON,
+  moveToIndex,
+  orderForPosition,
+  paths,
+  SCHEMA_VERSION,
+  serializeDoc,
+  sortByOrder,
+} from '../core/index.js';
+import { t } from '../i18n/index.js';
+import { randomAlphanumeric } from '../utils/utils.js';
+import { fire } from '../utils/errors.js';
+import { auth, db } from './firebase.js';
+import { getData } from './store.js';
+import { toContentDoc } from './converters.js';
+
+/* ───────────── helpers ───────────── */
+
+function uid() {
+  const u = auth.currentUser;
+  if (!u) throw new Error('Not signed in');
+  return u.uid;
+}
+const col = (name) => collection(db, paths.collection(uid(), name));
+const ref = (name, id) => doc(db, paths.collection(uid(), name), id);
+const newId = (name) => doc(col(name)).id;
+const created = () => ({ createdAt: serverTimestamp(), updatedAt: serverTimestamp(), schemaVersion: SCHEMA_VERSION });
+const touched = () => ({ updatedAt: serverTimestamp() });
+
+/** Runs write operations in batches of 450 (Firestore allows 500 per batch). */
+async function commit(ops) {
+  for (let i = 0; i < ops.length; i += 450) {
+    const b = writeBatch(db);
+    ops.slice(i, i + 450).forEach((op) => op(b));
+    await b.commit();
+  }
+}
+
+/** Turns epoch-ms back into Timestamps to restore a record (undo). */
+function restorable(entity) {
+  const out = { ...entity };
+  delete out.id;
+  for (const k of ['createdAt', 'updatedAt', 'completedAt']) {
+    if (typeof out[k] === 'number') out[k] = Timestamp.fromMillis(out[k]);
+  }
+  return out;
+}
+
+const taskSiblings = (projectId, excludeId) =>
+  sortByOrder(getData().tasks.filter((x) => x.projectId === projectId && x.id !== excludeId));
+
+function chunk(arr, size) {
+  const out = [];
+  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
+  return out;
+}
+
+/* ───────────── Content (pages) ───────────── */
+
+export async function loadContent(ownerType, ownerId) {
+  const snap = await getDoc(ref('content', contentIdFor(ownerType, ownerId)));
+  return toContentDoc(snap);
+}
+
+function contentOps(ownerType, ownerId, docJson) {
+  const s = serializeDoc(docJson);
+  const id = contentIdFor(ownerType, ownerId);
+  const ops = [
+    (b) =>
+      b.set(ref('content', id), {
+        id,
+        ownerType,
+        ownerId,
+        json: s.json,
+        text: s.text,
+        updatedAt: serverTimestamp(),
+        schemaVersion: SCHEMA_VERSION,
+      }),
+  ];
+  if (ownerType === 'task') {
+    ops.push((b) => b.update(ref('tasks', ownerId), { excerpt: s.excerpt, hasContent: !s.empty, ...touched() }));
+  } else {
+    ops.push((b) => b.update(ref('projects', ownerId), touched()));
+  }
+  return ops;
+}
+
+export function saveContent(ownerType, ownerId, docJson) {
+  return commit(contentOps(ownerType, ownerId, docJson));
+}
+
+/* ───────────── Projects ───────────── */
+
+/**
+ * @typedef {object} ProjectDraft
+ * @property {string} name
+ * @property {string} [description]
+ * @property {string} [icon]
+ * @property {string} [priority]
+ * @property {string} [status]
+ * @property {string[]} [tagIds]
+ */
+
+/** @param {ProjectDraft} draft @returns {string} the new project id */
+export function createProject(draft) {
+  const id = newId('projects');
+  const order = orderForPosition(sortByOrder(getData().projects), 'top');
+  fire(
+    setDoc(ref('projects', id), {
+      id,
+      name: draft.name.trim(),
+      description: draft.description?.trim() ?? '',
+      icon: draft.icon || DEFAULT_PROJECT_ICON,
+      priority: draft.priority ?? 'none',
+      status: draft.status ?? 'active',
+      tagIds: draft.tagIds ?? [],
+      order,
+      ...created(),
+    }),
+    t('errors.createProject'),
+  );
+  return id;
+}
+
+export function updateProject(id, patch) {
+  fire(updateDoc(ref('projects', id), { ...patch, ...touched() }), t('errors.saveProject'));
+}
+
+/** Deletes the project with its tasks, pages and agenda items. Returns an undo function. */
+export async function deleteProject(id) {
+  const { projects, tasks } = getData();
+  const project = projects.find((p) => p.id === id);
+  const projectTasks = tasks.filter((x) => x.projectId === id);
+  const taskIds = projectTasks.map((x) => x.id);
+
+  const agendaSnaps = await Promise.all(
+    chunk(taskIds, 30).map((ids) => getDocs(query(col('agenda'), where('taskId', 'in', ids)))),
+  );
+  const agendaDocs = agendaSnaps.flatMap((s) => s.docs);
+  const contentIds = [contentIdFor('project', id), ...projectTasks.map((x) => contentIdFor('task', x.id))];
+  const contentSnaps = (await Promise.all(contentIds.map((cid) => getDoc(ref('content', cid))))).filter((s) =>
+    s.exists(),
+  );
+
+  await commit([
+    (b) => b.delete(ref('projects', id)),
+    ...projectTasks.map((x) => (b) => b.delete(ref('tasks', x.id))),
+    ...agendaDocs.map((d) => (b) => b.delete(d.ref)),
+    ...contentSnaps.map((s) => (b) => b.delete(s.ref)),
+  ]);
+
+  return async () => {
+    await commit([
+      ...(project ? [(b) => b.set(ref('projects', id), restorable(project))] : []),
+      ...projectTasks.map((x) => (b) => b.set(ref('tasks', x.id), restorable(x))),
+      ...agendaDocs.map((d) => (b) => b.set(d.ref, d.data())),
+      ...contentSnaps.map((s) => (b) => b.set(s.ref, s.data())),
+    ]);
+  };
+}
+
+export function duplicateProject(project) {
+  const id = createProject({ ...project, name: t('projects.copyName', { name: project.name }) });
+  const tasks = taskSiblings(project.id);
+  fire(
+    (async () => {
+      const content = await loadContent('project', project.id);
+      const ops = tasks.map((x) => {
+        const tid = newId('tasks');
+        return (b) =>
+          b.set(ref('tasks', tid), {
+            ...restorable(x),
+            id: tid,
+            projectId: id,
+            status: 'todo',
+            completedAt: null,
+            hasContent: false,
+            ...created(),
+          });
+      });
+      if (content) {
+        ops.push((b) =>
+          b.set(ref('content', contentIdFor('project', id)), {
+            ...content,
+            id: contentIdFor('project', id),
+            ownerId: id,
+            updatedAt: serverTimestamp(),
+          }),
+        );
+      }
+      await commit(ops);
+    })(),
+  );
+  return id;
+}
+
+/* ───────────── Tasks ───────────── */
+
+/**
+ * @typedef {object} TaskDraft
+ * @property {string} title
+ * @property {string|null} [projectId]
+ * @property {string} [status]
+ * @property {string[]} [tagIds]
+ * @property {'top'|'bottom'|number} [position]
+ * @property {object|null} [description] editor document
+ * @property {string[]} [dates]  days to schedule the task on
+ * @property {string|null} [time] HH:mm for those days
+ */
+
+/** @param {TaskDraft} draft @returns {string} the new task id */
+export function createTask(draft) {
+  const id = newId('tasks');
+  const projectId = draft.projectId ?? null;
+  const order = orderForPosition(taskSiblings(projectId), draft.position ?? 'bottom');
+  const status = draft.status ?? 'todo';
+  const ops = [
+    (b) =>
+      b.set(ref('tasks', id), {
+        id,
+        title: draft.title.trim(),
+        excerpt: '',
+        projectId,
+        status,
+        order,
+        tagIds: draft.tagIds ?? [],
+        completedAt: status === 'done' ? serverTimestamp() : null,
+        hasContent: false,
+        ...created(),
+      }),
+  ];
+  if (draft.description) ops.push(...contentOps('task', id, draft.description));
+  for (const date of draft.dates ?? []) ops.push(...scheduleOps(id, date, { time: draft.time }));
+  fire(commit(ops), t('errors.createTask'));
+  return id;
+}
+
+function taskPatchData(task, patch) {
+  const data = { ...patch, ...touched() };
+  if (patch.title !== undefined) data.title = patch.title.trim();
+  if (patch.status && patch.status !== task.status) {
+    data.completedAt = patch.status === 'done' ? serverTimestamp() : null;
+  }
+  if (patch.projectId !== undefined && patch.projectId !== task.projectId) {
+    data.order = orderForPosition(taskSiblings(patch.projectId, task.id), 'bottom');
+  }
+  return data;
+}
+
+/** @param {{ title?: string, status?: string, tagIds?: string[], projectId?: string|null }} patch */
+export function updateTask(task, patch) {
+  fire(updateDoc(ref('tasks', task.id), taskPatchData(task, patch)), t('errors.saveTask'));
+}
+
+export function setTaskStatus(task, status) {
+  updateTask(task, { status });
+}
+
+/** Saves every change of a task in one batch: fields, description and scheduled days. */
+export function saveTaskFull(task, patch, description, dates) {
+  const ops = [(b) => b.update(ref('tasks', task.id), taskPatchData(task, patch))];
+  if (description) ops.push(...contentOps('task', task.id, description));
+  for (const d of dates.add) ops.push(...scheduleOps(task.id, d));
+  for (const d of dates.remove) ops.push((b) => b.delete(ref('agenda', agendaItemIdFor(d, task.id))));
+  return commit(ops);
+}
+
+export function moveTaskToIndex(task, toIndex, list) {
+  const updates = moveToIndex(list, task.id, toIndex);
+  fire(commit(updates.map((u) => (b) => b.update(ref('tasks', u.id), { order: u.order, ...touched() }))));
+}
+
+/** Deletes a task with its description and agenda items. Returns an undo function. */
+export async function deleteTask(id) {
+  const task = getData().tasks.find((x) => x.id === id);
+  const agenda = await getDocs(query(col('agenda'), where('taskId', '==', id)));
+  const content = await getDoc(ref('content', contentIdFor('task', id)));
+  await commit([
+    (b) => b.delete(ref('tasks', id)),
+    ...agenda.docs.map((d) => (b) => b.delete(d.ref)),
+    ...(content.exists() ? [(b) => b.delete(content.ref)] : []),
+  ]);
+  return async () => {
+    await commit([
+      ...(task ? [(b) => b.set(ref('tasks', id), restorable(task))] : []),
+      ...agenda.docs.map((d) => (b) => b.set(d.ref, d.data())),
+      ...(content.exists() ? [(b) => b.set(content.ref, content.data())] : []),
+    ]);
+  };
+}
+
+/* ───────────── Tags ───────────── */
+
+export function createTag(name, color = 'gray') {
+  const id = newId('tags');
+  const order = orderForPosition(sortByOrder(getData().tags), 'bottom');
+  fire(setDoc(ref('tags', id), { id, name: name.trim(), color, order, ...created() }), t('errors.createTag'));
+  return id;
+}
+
+export function updateTag(id, patch) {
+  fire(updateDoc(ref('tags', id), { ...patch, ...touched() }));
+}
+
+/** Deletes the tag and removes it from every project and task. */
+export function deleteTag(id) {
+  const { projects, tasks } = getData();
+  const ops = [
+    (b) => b.delete(ref('tags', id)),
+    ...projects
+      .filter((p) => p.tagIds.includes(id))
+      .map((p) => (b) => b.update(ref('projects', p.id), { tagIds: arrayRemove(id), ...touched() })),
+    ...tasks
+      .filter((x) => x.tagIds.includes(id))
+      .map((x) => (b) => b.update(ref('tasks', x.id), { tagIds: arrayRemove(id), ...touched() })),
+  ];
+  fire(commit(ops), t('errors.deleteTag'));
+}
+
+/* ───────────── Agenda ───────────── */
+
+function scheduleOps(taskId, date, opts = {}) {
+  const id = agendaItemIdFor(date, taskId);
+  if (getData().agenda.some((a) => a.id === id)) return [];
+  const dayItems = sortByOrder(getData().agenda.filter((a) => a.date === date));
+  return [
+    (b) =>
+      b.set(ref('agenda', id), {
+        id,
+        date,
+        kind: 'task',
+        taskId,
+        time: opts.time ?? null,
+        endTime: null,
+        order: orderForPosition(dayItems, opts.position ?? 'bottom'),
+        ...created(),
+      }),
+  ];
+}
+
+export function scheduleTasks(taskIds, date) {
+  fire(commit(taskIds.flatMap((id) => scheduleOps(id, date))), t('errors.schedule'));
+}
+
+/** Creates a standalone task (no project) straight on a day. */
+export function addGenericTaskToDay(date, title, time) {
+  return createTask({ title, projectId: null, dates: [date], time });
+}
+
+/** Removes an item from the agenda. Returns an undo function. */
+export async function unschedule(item) {
+  await deleteDoc(ref('agenda', item.id));
+  return async () => {
+    await setDoc(ref('agenda', item.id), restorable(item));
+  };
+}
+
+export function moveAgendaItem(item, date) {
+  if (date === item.date) return;
+  const ops = [(b) => b.delete(ref('agenda', item.id)), ...scheduleOps(item.taskId, date, { time: item.time })];
+  fire(commit(ops), t('errors.move'));
+}
+
+export function updateAgendaItem(item, patch) {
+  fire(updateDoc(ref('agenda', item.id), { ...patch, ...touched() }));
+}
+
+export function moveAgendaItemToIndex(item, toIndex, list) {
+  const updates = moveToIndex(list, item.id, toIndex);
+  fire(commit(updates.map((u) => (b) => b.update(ref('agenda', u.id), { order: u.order, ...touched() }))));
+}
+
+/* ───────────── Settings ───────────── */
+
+export function updateSettings(patch) {
+  const current = getData().settings;
+  if (patch.theme) {
+    try {
+      localStorage.setItem('mq-theme', patch.theme);
+    } catch {
+      /* storage unavailable */
+    }
+  }
+  fire(setDoc(doc(db, paths.user(uid())), { settings: { ...current, ...patch }, ...touched() }, { merge: true }));
+}
+
+/** Saves the profile on first sign-in and the device time zone if the account has none. */
+export function ensureUserProfile() {
+  const u = auth.currentUser;
+  if (!u) return;
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  fire(
+    (async () => {
+      const r = doc(db, paths.user(u.uid));
+      const snap = await getDoc(r);
+      const settings = snap.exists() ? snap.data().settings : undefined;
+      await setDoc(
+        r,
+        {
+          profile: { displayName: u.displayName ?? null, email: u.email ?? null, photoURL: u.photoURL ?? null },
+          ...(settings?.timezone ? {} : { settings: { ...getData().settings, ...(settings ?? {}), timezone: tz } }),
+          ...touched(),
+        },
+        { merge: true },
+      );
+    })(),
+  );
+}
+
+/* ───────────── API keys ───────────── */
+
+/** Creates an API key and returns its secret (`mq_…`), which is also the document id. */
+export async function createApiKey({ name, perms, expiresAt }) {
+  const secret = `mq_${randomAlphanumeric(40)}`;
+  await setDoc(doc(db, paths.apiKey(secret)), {
+    uid: uid(),
+    name: name.trim(),
+    active: true,
+    perms,
+    expiresAt: expiresAt ? Timestamp.fromMillis(expiresAt) : null,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    lastUsedAt: null,
+  });
+  return secret;
+}
+
+/** @param {{ name?: string, active?: boolean, perms?: object, expiresAt?: number|null }} patch */
+export function updateApiKey(id, patch) {
+  const data = { updatedAt: serverTimestamp() };
+  if (patch.name !== undefined) data.name = patch.name.trim();
+  if (patch.active !== undefined) data.active = patch.active;
+  if (patch.perms !== undefined) data.perms = patch.perms;
+  if (patch.expiresAt !== undefined) data.expiresAt = patch.expiresAt ? Timestamp.fromMillis(patch.expiresAt) : null;
+  fire(updateDoc(doc(db, paths.apiKey(id)), data));
+}
+
+export function deleteApiKey(id) {
+  fire(deleteDoc(doc(db, paths.apiKey(id))));
+}
+
+/* ───────────── Export ───────────── */
+
+export async function exportAll() {
+  const { projects, tasks, tags, settings } = getData();
+  const [content, agenda] = await Promise.all([getDocs(col('content')), getDocs(col('agenda'))]);
+  return {
+    format: 'memoraq-export',
+    version: SCHEMA_VERSION,
+    exportedAt: new Date().toISOString(),
+    settings,
+    projects,
+    tasks,
+    tags,
+    agenda: agenda.docs.map((d) => ({ id: d.id, ...d.data() })),
+    content: content.docs.map((d) => ({ id: d.id, ...d.data() })),
+  };
+}
