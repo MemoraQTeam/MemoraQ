@@ -5,13 +5,13 @@ import { cx, haptic } from '../../utils/utils.js';
 import { t } from '../../i18n/index.js';
 
 /** Strips list markers ("- ", "1. ", "[ ] ") from a pasted line. */
-const cleanLine = (l) => l.replace(/^\s*([-*•]|\d+[.)]|\[[ xX]\])\s+/, '').trim();
+export const cleanLine = (l) => l.replace(/^\s*([-*•]|\d+[.)]|\[[ xX]\])\s+/, '').trim();
 
 /**
  * Quick-add field. Enter creates a task; pasting several lines creates several tasks.
  * Listens to the global `mq:quickadd` event to take focus (shortcut N).
  */
-export function QuickAdd({ onAdd, onExpand, placeholder, className }) {
+export function QuickAdd({ onAdd, onAddMany, onExpand, placeholder, className }) {
   const [value, setValue] = useState('');
   const [focused, setFocused] = useState(false);
   const ref = useRef(null);
@@ -56,7 +56,8 @@ export function QuickAdd({ onAdd, onExpand, placeholder, className }) {
           const lines = e.clipboardData.getData('text/plain').split(/\r?\n/).map(cleanLine).filter(Boolean);
           if (lines.length > 1) {
             e.preventDefault();
-            lines.slice(0, 100).forEach((l) => onAdd(l));
+            if (onAddMany) onAddMany(lines.slice(0, 100));
+            else lines.slice(0, 100).forEach((l) => onAdd(l));
             haptic([6, 20, 6]);
           }
         }}

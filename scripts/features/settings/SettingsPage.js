@@ -90,6 +90,7 @@ export function SettingsPage() {
         <div className="divider-list">
           <${Row} label=${html`<${Languages} size=${15} /> ${t('settings.language.title')}`} hint=${t('settings.language.hint')}>
             <${Segmented}
+              className="segmented--block"
               layoutId="language"
               value=${settings.language ?? AUTO}
               onChange=${changeLanguage}
@@ -106,6 +107,7 @@ export function SettingsPage() {
         <div className="divider-list">
           <${Row} label=${t('settings.theme.title')}>
             <${Segmented}
+              className="segmented--block"
               layoutId="theme"
               value=${settings.theme}
               onChange=${(theme) => updateSettings({ theme })}
@@ -118,6 +120,7 @@ export function SettingsPage() {
           </${Row}>
           <${Row} label=${t('settings.weekStart.title')}>
             <${Segmented}
+              className="segmented--block"
               layoutId="week-start"
               value=${String(settings.weekStartsOn)}
               onChange=${(v) => updateSettings({ weekStartsOn: Number(v) })}

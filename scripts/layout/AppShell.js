@@ -69,7 +69,7 @@ function Sidebar() {
   );
 
   return html`
-    <aside className="sidebar">
+    <${motion.aside} layoutRoot className="sidebar">
       <div className="sidebar__brand">
         <${Logo} size=${32} />
         <span>MemoraQ</span>
@@ -126,7 +126,7 @@ function Sidebar() {
         </${NavLink}>
         <${ThemeToggle} />
       </div>
-    </aside>
+    </${motion.aside}>
   `;
 }
 
@@ -146,8 +146,10 @@ function BottomNav() {
       active: location.pathname.startsWith('/settings'),
     },
   ];
+  // layoutRoot: the active pill is measured against the fixed bar itself, not the page, so
+  // scrolling the page never makes it drift (Motion needs this inside position: fixed).
   return html`
-    <nav className="bottom-nav">
+    <${motion.nav} layoutRoot className="bottom-nav">
       <div className="bottom-nav__inner">
         ${items.map(
           ({ to, label, icon: Icon, onClick, active }) => html`
@@ -174,7 +176,7 @@ function BottomNav() {
           `,
         )}
       </div>
-    </nav>
+    </${motion.nav}>
   `;
 }
 

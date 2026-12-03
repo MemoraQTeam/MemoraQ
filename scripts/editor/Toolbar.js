@@ -36,10 +36,10 @@ import { t } from '../i18n/index.js';
 import { Popover } from '../ui/Popover.js';
 import { MenuItem, MenuSeparator } from '../ui/Menu.js';
 
-const ICON = 17;
+export const ICON = 17;
 
 /** Toolbar button. `title` doubles as the accessible name. */
-function ToolButton({ active, onClick, title, children, disabled }) {
+export function ToolButton({ active, onClick, title, children, disabled }) {
   return html`
     <${motion.button}
       type="button"
@@ -65,8 +65,9 @@ const Separator = () => html`<div className="toolbar__sep" />`;
 /** Shortcut hint added to a title, e.g. "Bold (Ctrl+B)". */
 const withKeys = (label, keys) => `${label} (${keys})`;
 
-export function Toolbar({ editor, onRequest, className }) {
-  const s = useEditorState({
+/** What the toolbar shows as active, updated on every editor change. */
+export function useToolbarState(editor) {
+  return useEditorState({
     editor,
     selector: ({ editor: e }) => ({
       bold: e.isActive('bold'),
@@ -90,6 +91,10 @@ export function Toolbar({ editor, onRequest, className }) {
       canRedo: e.can().redo(),
     }),
   });
+}
+
+export function Toolbar({ editor, onRequest, className }) {
+  const s = useToolbarState(editor);
   const c = () => editor.chain().focus();
   const block = s.h1 ? 'h1' : s.h2 ? 'h2' : s.h3 ? 'h3' : 'text';
   const AlignIcon = { left: AlignLeft, center: AlignCenter, right: AlignRight, justify: AlignJustify }[s.align] ?? AlignLeft;

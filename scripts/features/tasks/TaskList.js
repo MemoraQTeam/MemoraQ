@@ -1,19 +1,46 @@
 import { html, useEffect, useRef, useState } from '../../../libs/react.js';
 import { AnimatePresence, motion } from '../../../libs/motion.js';
-import { ChevronDown, MoreHorizontal, Trash2 } from '../../../libs/icons.js';
+import { ChevronDown, MoreHorizontal, Plus, Trash2 } from '../../../libs/icons.js';
 import { useScheduleByTask, useTaskList } from '../../data/hooks.js';
-import { createTask, deleteTask, moveTaskToIndex, setTaskStatus } from '../../data/repo.js';
+import { createTask, createTasks, deleteTask, moveTaskToIndex, setTaskStatus } from '../../data/repo.js';
 import { getData } from '../../data/store.js';
 import { reportError } from '../../utils/errors.js';
-import { cx } from '../../utils/utils.js';
+import { cx, modKey } from '../../utils/utils.js';
 import { t } from '../../i18n/index.js';
 import { Popover } from '../../ui/Popover.js';
 import { MenuItem } from '../../ui/Menu.js';
 import { EmptyState } from '../../ui/misc.js';
 import { celebrate, confirm, openNewTask, openTask, toast } from '../../ui/uiStore.js';
+import { fromTouch, openContextMenu, useContextTrigger } from '../../ui/ContextMenu.js';
+import { useIsCut } from '../../ui/clipboard.js';
+import { SelectionBar } from '../../ui/SelectionBar.js';
+import { CheckCheck, ClipboardPaste } from '../../ui/extraIcons.js';
+import {
+  clearSelection,
+  getSelection,
+  handleSelectClick,
+  idsIn,
+  setSelection,
+  useIsSelected,
+  useMarquee,
+  useSelectedIds,
+  useSelectionHotkeys,
+  useSelectionMode,
+} from '../../ui/selection.js';
 import { SortableList } from './SortableList.js';
 import { TaskRow } from './TaskRow.js';
 import { QuickAdd } from './QuickAdd.js';
+import {
+  copyTasksToClipboard,
+  cutTasks,
+  duplicateTasks,
+  openTaskMenu,
+  pasteTasks,
+  removeTasks,
+  taskBarActions,
+  taskScope,
+  tasksByIds,
+} from './taskActions.js';
 
 const SHOW_DONE_KEY = 'mq-show-done';
 
@@ -57,12 +84,86 @@ function readShowDone() {
   }
 }
 
+/**
+ * A task of a list that can be selected (click with Ctrl/Shift, selection box, touch selection
+ * mode) and has a context menu (right click; long press on touch screens).
+ */
+function ListRow({ task, scope, ordered, longPress, onOpen, ...props }) {
+  const selected = useIsSelected(scope, task.id);
+  const cut = useIsCut('tasks', task.id);
+  const selecting = useSelectionMode(scope);
+  const trigger = useContextTrigger((at) => openTaskMenu(at, task, { touch: at.pointerType === 'touch' }), { longPress });
+  return html`
+    <${TaskRow}
+      task=${task}
+      data-select-id=${task.id}
+      aria-selected=${selected}
+      className=${cx(selected && 'is-selected', cut && 'is-cut', selecting && 'is-selecting')}
+      onOpen=${(e) => {
+        if (handleSelectClick(e, scope, task.id, ordered)) return;
+        onOpen();
+      }}
+      ...${trigger}
+      ...${props}
+    />
+  `;
+}
+
 /** The TO-DO list of a project (or of the inbox when projectId is null). */
 export function TaskList({ projectId }) {
   const { pending, done } = useTaskList(projectId);
   const schedule = useScheduleByTask();
   const { completing, toggle } = useCompleting();
   const [showDone, setShowDone] = useState(readShowDone);
+  const scope = taskScope(projectId);
+  const listRef = useRef(null);
+  const selected = useSelectedIds(scope);
+  const ordered = () => idsIn(listRef.current);
+  const visibleCount = pending.length + (showDone ? done.length : 0);
+
+  useMarquee(listRef, scope, { from: '.shell__main' });
+
+  /** last selected task on screen: pasted tasks go right after it */
+  const pasteAfter = () => {
+    const sel = getSelection();
+    if (sel.scope !== scope || !sel.ids.length) return undefined;
+    const set = new Set(sel.ids);
+    return ordered().filter((id) => set.has(id)).pop();
+  };
+
+  useSelectionHotkeys(scope, {
+    all: ordered,
+    copy: (ids) => copyTasksToClipboard(tasksByIds(ids)),
+    cut: (ids) => cutTasks(tasksByIds(ids)),
+    paste: (text) => {
+      void pasteTasks(projectId, { afterId: pasteAfter(), text });
+    },
+    duplicate: (ids) => duplicateTasks(tasksByIds(ids)),
+    remove: (ids) => removeTasks(tasksByIds(ids)),
+    open: (ids) => openTask(ids[0]),
+  });
+
+  /** Right click (or long press) on an empty part of the list. */
+  const listMenu = (e) => {
+    if (e.target.closest('[data-select-id], input, textarea, button, [contenteditable="true"]')) return;
+    e.preventDefault();
+    if (fromTouch(e)) return;
+    openContextMenu(e, [
+      { label: t('tasks.create'), icon: html`<${Plus} size=${16} />`, hint: 'N', onSelect: () => openNewTask({ projectId }) },
+      {
+        label: t('clipboard.paste'),
+        icon: html`<${ClipboardPaste} size=${16} />`,
+        hint: `${modKey}+V`,
+        onSelect: () => pasteTasks(projectId, { afterId: pasteAfter() }),
+      },
+      visibleCount > 0 && {
+        label: t('selection.all'),
+        icon: html`<${CheckCheck} size=${16} />`,
+        hint: `${modKey}+A`,
+        onSelect: () => setSelection(scope, ordered()),
+      },
+    ]);
+  };
 
   const checkAllDone = () => {
     const left = getData().tasks.filter((task) => task.projectId === projectId && task.status !== 'done').length;
@@ -99,26 +200,43 @@ export function TaskList({ projectId }) {
     });
   };
 
-  const row = (task, i, overlay = false) => html`
-    <${TaskRow}
-      task=${task}
-      index=${i}
-      draggable
-      overlay=${overlay}
-      dates=${schedule.get(task.id)}
-      status=${completing[task.id] ? 'done' : undefined}
-      onToggle=${() => toggle(task, checkAllDone)}
-      onOpen=${() => openTask(task.id)}
-    />
-  `;
+  const row = (task, i, overlay = false) =>
+    overlay
+      ? html`
+          <${TaskRow}
+            task=${task}
+            index=${i}
+            draggable
+            overlay
+            dates=${schedule.get(task.id)}
+            status=${completing[task.id] ? 'done' : undefined}
+            onToggle=${() => {}}
+            onOpen=${() => {}}
+          />
+        `
+      : html`
+          <${ListRow}
+            task=${task}
+            scope=${scope}
+            ordered=${ordered}
+            longPress=${false}
+            index=${i}
+            draggable
+            dates=${schedule.get(task.id)}
+            status=${completing[task.id] ? 'done' : undefined}
+            onToggle=${() => toggle(task, checkAllDone)}
+            onOpen=${() => openTask(task.id)}
+          />
+        `;
 
   return html`
-    <div className="task-list">
+    <div className="task-list" ref=${listRef} onContextMenu=${listMenu}>
       ${pending.length
         ? html`
             <${SortableList}
               items=${pending}
               onMove=${(task, to, list) => moveTaskToIndex(task, to, list)}
+              onHold=${(task, at) => openTaskMenu(at, task, { touch: true })}
               renderItem=${(task, i) => row(task, i)}
               renderOverlay=${(task, i) => row(task, i, true)}
             />
@@ -134,6 +252,7 @@ export function TaskList({ projectId }) {
       <${QuickAdd}
         className="task-list__add"
         onAdd=${(title) => createTask({ title, projectId, position: 'bottom' })}
+        onAddMany=${(titles) => createTasks(titles, projectId)}
         onExpand=${(title) => openNewTask({ projectId, title })}
       />
       ${pending.length > 1 && html`<p className="task-list__hint">${t('tasks.dragHint')}</p>`}
@@ -192,7 +311,14 @@ export function TaskList({ projectId }) {
                         animate=${{ opacity: 1, height: 'auto' }}
                         exit=${{ opacity: 0, height: 0 }}
                       >
-                        <${TaskRow} task=${task} onToggle=${() => toggle(task)} onOpen=${() => openTask(task.id)} />
+                        <${ListRow}
+                          task=${task}
+                          scope=${scope}
+                          ordered=${ordered}
+                          longPress
+                          onToggle=${() => toggle(task)}
+                          onOpen=${() => openTask(task.id)}
+                        />
                       </${motion.div}>
                     `,
                   )}
@@ -202,6 +328,14 @@ export function TaskList({ projectId }) {
           </${AnimatePresence}>
         </section>
       `}
+
+      <${SelectionBar}
+        count=${selected.length}
+        actions=${selected.length ? taskBarActions(selected) : []}
+        onClear=${clearSelection}
+        onSelectAll=${() => setSelection(scope, ordered())}
+        allSelected=${selected.length >= visibleCount}
+      />
     </div>
   `;
 }

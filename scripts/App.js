@@ -11,6 +11,7 @@ import { setErrorHandler } from './utils/errors.js';
 import { Toaster } from './ui/Toaster.js';
 import { ConfirmDialog } from './ui/ConfirmDialog.js';
 import { Confetti } from './ui/Confetti.js';
+import { ContextMenuHost } from './ui/ContextMenu.js';
 import { openPalette, openShortcuts, toast } from './ui/uiStore.js';
 import { ProjectsPage } from './features/projects/ProjectsPage.js';
 import { ProjectPage } from './features/projects/ProjectPage.js';
@@ -96,6 +97,7 @@ export function App() {
         <${Toaster} />
         <${ConfirmDialog} />
         <${Confetti} />
+        <${ContextMenuHost} />
       </div>
     </${HashRouter}>
   `;

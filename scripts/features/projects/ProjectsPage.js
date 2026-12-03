@@ -6,7 +6,7 @@ import { PRIORITY_META, scoreMatch } from '../../core/index.js';
 import { useProjects, useProjectStats, useSortedTags } from '../../data/hooks.js';
 import { useData } from '../../data/store.js';
 import { useHotkeys } from '../../hooks/useHotkeys.js';
-import { cx } from '../../utils/utils.js';
+import { cx, modKey } from '../../utils/utils.js';
 import { getLanguage, t } from '../../i18n/index.js';
 import { Button } from '../../ui/Button.js';
 import { Popover } from '../../ui/Popover.js';
@@ -15,7 +15,32 @@ import { PriorityIcon } from '../../ui/Priority.js';
 import { TagDot, TagList } from '../../ui/Tags.js';
 import { EmptyState, Kbd, ProgressBar, Segmented } from '../../ui/misc.js';
 import { openCreateProject } from '../../ui/uiStore.js';
+import { fromTouch, openContextMenu, useContextTrigger } from '../../ui/ContextMenu.js';
+import { useIsCut } from '../../ui/clipboard.js';
+import { SelectionBar } from '../../ui/SelectionBar.js';
+import { CheckCheck, ClipboardPaste } from '../../ui/extraIcons.js';
+import {
+  clearSelection,
+  handleSelectClick,
+  idsIn,
+  setSelection,
+  useIsSelected,
+  useMarquee,
+  useSelectedIds,
+  useSelectionHotkeys,
+  useSelectionMode,
+} from '../../ui/selection.js';
 import { ProjectMenu } from './ProjectMenu.js';
+import {
+  copyProjects,
+  deleteMany,
+  duplicateMany,
+  openProjectMenu,
+  pasteProjects,
+  projectBarActions,
+  projectsByIds,
+  PROJECTS_SCOPE,
+} from './actions.js';
 
 const STATUS_FILTERS = ['open', 'completed', 'archived', 'all'];
 const SORTS = ['priority', 'updated', 'created', 'name', 'progress'];
@@ -51,11 +76,42 @@ export function ProjectsPage() {
   const [sort, setSort] = usePersisted('mq-projects-sort', 'priority', SORTS);
   const [tagFilter, setTagFilter] = useState([]);
   const searchRef = useRef(null);
+  const gridRef = useRef(null);
+  const navigate = useNavigate();
+  const selected = useSelectedIds(PROJECTS_SCOPE);
+  const ordered = () => idsIn(gridRef.current);
 
   useHotkeys({
     n: () => openCreateProject(),
     '/': () => searchRef.current?.focus(),
   });
+
+  useMarquee(gridRef, PROJECTS_SCOPE, { from: '.shell__main' });
+  useSelectionHotkeys(PROJECTS_SCOPE, {
+    all: ordered,
+    copy: (ids) => copyProjects(projectsByIds(ids)),
+    paste: (text) => pasteProjects(text),
+    duplicate: (ids) => duplicateMany(projectsByIds(ids)),
+    remove: (ids) => deleteMany(projectsByIds(ids)),
+    open: (ids) => navigate(`/projects/${ids[0]}`),
+  });
+
+  /** Right click on an empty part of the page. */
+  const pageMenu = (e) => {
+    if (e.target.closest('[data-select-id], input, textarea, button, a, [contenteditable="true"]')) return;
+    e.preventDefault();
+    if (fromTouch(e)) return;
+    openContextMenu(e, [
+      { label: t('projects.new'), icon: html`<${Plus} size=${16} />`, hint: 'N', onSelect: openCreateProject },
+      { label: t('clipboard.paste'), icon: html`<${ClipboardPaste} size=${16} />`, hint: `${modKey}+V`, onSelect: () => pasteProjects(null) },
+      visible.length > 0 && {
+        label: t('selection.all'),
+        icon: html`<${CheckCheck} size=${16} />`,
+        hint: `${modKey}+A`,
+        onSelect: () => setSelection(PROJECTS_SCOPE, ordered()),
+      },
+    ]);
+  };
 
   const visible = useMemo(() => {
     let list = projects.filter((p) => {
@@ -91,7 +147,7 @@ export function ProjectsPage() {
   const toggleTag = (id) => setTagFilter((f) => (f.includes(id) ? f.filter((x) => x !== id) : [...f, id]));
 
   return html`
-    <div className="page page--wide">
+    <div className="page page--wide" onContextMenu=${pageMenu}>
       <header className="page-header">
         <div>
           <h1 className="page-title">${t('nav.projects')}</h1>
@@ -202,9 +258,9 @@ export function ProjectsPage() {
         ? html`<div className="project-grid">${[0, 1, 2, 3, 4, 5].map((i) => html`<div key=${i} className="skeleton skeleton--card" />`)}</div>`
         : visible.length
           ? html`
-              <${motion.div} layout className="project-grid">
+              <${motion.div} layout ref=${gridRef} className="project-grid">
                 <${AnimatePresence} mode="popLayout" initial=${false}>
-                  ${visible.map((p, i) => html`<${ProjectCard} key=${p.id} project=${p} index=${i} />`)}
+                  ${visible.map((p, i) => html`<${ProjectCard} key=${p.id} project=${p} index=${i} ordered=${ordered} />`)}
                 </${AnimatePresence}>
               </${motion.div}>
             `
@@ -235,17 +291,35 @@ export function ProjectsPage() {
       >
         <${Plus} size=${26} />
       </${motion.button}>
+
+      <${SelectionBar}
+        count=${selected.length}
+        actions=${selected.length ? projectBarActions(selected) : []}
+        onClear=${clearSelection}
+        onSelectAll=${() => setSelection(PROJECTS_SCOPE, ordered())}
+        allSelected=${selected.length >= visible.length}
+      />
     </div>
   `;
 }
 
-function ProjectCard({ project, index }) {
+function ProjectCard({ project, index, ordered }) {
   const navigate = useNavigate();
   const stats = useProjectStats().get(project.id);
-  const open = () => navigate(`/projects/${project.id}`);
+  const selected = useIsSelected(PROJECTS_SCOPE, project.id);
+  const selecting = useSelectionMode(PROJECTS_SCOPE);
+  const cut = useIsCut('projects', project.id);
+  const trigger = useContextTrigger((at) => openProjectMenu(at, project, navigate, { touch: at.pointerType === 'touch' }));
+  const open = (e) => {
+    if (e && handleSelectClick(e, PROJECTS_SCOPE, project.id, ordered)) return;
+    navigate(`/projects/${project.id}`);
+  };
   const faded = project.status === 'archived' || project.status === 'completed';
   return html`
     <${motion.div}
+      ...${trigger}
+      data-select-id=${project.id}
+      aria-selected=${selected}
       layout
       initial=${{ opacity: 0, y: 16, scale: 0.97 }}
       animate=${{
@@ -260,8 +334,8 @@ function ProjectCard({ project, index }) {
       onClick=${open}
       role="link"
       tabIndex=${0}
-      onKeyDown=${(e) => e.key === 'Enter' && open()}
-      className=${cx('project-card tap', faded && 'is-faded')}
+      onKeyDown=${(e) => e.key === 'Enter' && e.target === e.currentTarget && open()}
+      className=${cx('project-card tap', faded && 'is-faded', selected && 'is-selected', selecting && 'is-selecting', cut && 'is-cut')}
     >
       <div className="project-card__top">
         <${motion.span} className="project-card__icon" whileHover=${{ scale: 1.15, rotate: -8 }}>${project.icon}</${motion.span}>

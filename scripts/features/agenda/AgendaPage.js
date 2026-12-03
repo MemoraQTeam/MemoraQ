@@ -138,9 +138,10 @@ export function AgendaPage() {
             </${AnimatePresence}>
           </div>
         </div>
-        <div className="row">
+        <div className="page-header__controls">
           <${Segmented}
             layoutId="agenda-view"
+            className="segmented--block"
             value=${view}
             onChange=${setView}
             options=${[

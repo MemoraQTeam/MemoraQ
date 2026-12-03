@@ -23,6 +23,7 @@ import {
   contentIdFor,
   DEFAULT_PROJECT_ICON,
   moveToIndex,
+  ORDER_STEP,
   orderForPosition,
   paths,
   SCHEMA_VERSION,
@@ -309,6 +310,130 @@ export async function deleteTask(id) {
       ...(content.exists() ? [(b) => b.set(content.ref, content.data())] : []),
     ]);
   };
+}
+
+/** Deletes several tasks. Returns one undo function for all of them. */
+export async function deleteTasks(ids) {
+  const undos = await Promise.all(ids.map((id) => deleteTask(id)));
+  return () => Promise.all(undos.map((undo) => undo()));
+}
+
+/**
+ * `count` order values for inserting a block of items after `afterId` (or at the end).
+ * @returns {number[]}
+ */
+function blockOrders(sorted, count, afterId) {
+  const idx = afterId ? sorted.findIndex((x) => x.id === afterId) : -1;
+  const prev = idx >= 0 ? sorted[idx].order : (sorted[sorted.length - 1]?.order ?? 0);
+  const next = idx >= 0 ? (sorted[idx + 1]?.order ?? null) : null;
+  return Array.from({ length: count }, (_, i) =>
+    next == null ? prev + (i + 1) * ORDER_STEP : prev + ((next - prev) * (i + 1)) / (count + 1),
+  );
+}
+
+/**
+ * Copies tasks (with their pages) into a list, keeping their relative order.
+ * @param {object[]} tasks
+ * @param {string|null} projectId  destination list
+ * @param {{ afterId?: string }} [opts]  insert right after this task (default: at the end)
+ * @returns {string[]} ids of the copies
+ */
+export function copyTasks(tasks, projectId, { afterId } = {}) {
+  const sorted = sortByOrder(tasks);
+  const orders = blockOrders(taskSiblings(projectId), sorted.length, afterId);
+  const ids = sorted.map(() => newId('tasks'));
+  fire(
+    (async () => {
+      const contents = await Promise.all(sorted.map((x) => (x.hasContent ? loadContent('task', x.id) : null)));
+      const ops = sorted.flatMap((x, i) => {
+        const id = ids[i];
+        const list = [
+          (b) =>
+            b.set(ref('tasks', id), {
+              ...restorable(x),
+              id,
+              projectId,
+              order: orders[i],
+              ...created(),
+            }),
+        ];
+        const content = contents[i];
+        if (content) {
+          const cid = contentIdFor('task', id);
+          list.push((b) =>
+            b.set(ref('content', cid), {
+              id: cid,
+              ownerType: 'task',
+              ownerId: id,
+              json: content.json,
+              text: content.text,
+              updatedAt: serverTimestamp(),
+              schemaVersion: SCHEMA_VERSION,
+            }),
+          );
+        }
+        return list;
+      });
+      await commit(ops);
+    })(),
+    t('errors.createTask'),
+  );
+  return ids;
+}
+
+/**
+ * Creates several tasks in one batch, in this order, after `afterId` or at the end.
+ * @returns {string[]} the new ids
+ */
+export function createTasks(titles, projectId, { afterId } = {}) {
+  const orders = blockOrders(taskSiblings(projectId), titles.length, afterId);
+  const ids = titles.map(() => newId('tasks'));
+  fire(
+    commit(
+      titles.map((title, i) => (b) =>
+        b.set(ref('tasks', ids[i]), {
+          id: ids[i],
+          title: title.trim(),
+          excerpt: '',
+          projectId,
+          status: 'todo',
+          order: orders[i],
+          tagIds: [],
+          completedAt: null,
+          hasContent: false,
+          ...created(),
+        }),
+      ),
+    ),
+    t('errors.createTask'),
+  );
+  return ids;
+}
+
+/**
+ * Moves tasks to another list (or to another place in the same one), keeping their order.
+ * @returns {() => void} undo
+ */
+export function moveTasks(tasks, projectId, { afterId } = {}) {
+  const sorted = sortByOrder(tasks);
+  const movingIds = new Set(sorted.map((x) => x.id));
+  const siblings = taskSiblings(projectId).filter((x) => !movingIds.has(x.id));
+  const orders = blockOrders(siblings, sorted.length, afterId);
+  const before = sorted.map((x) => ({ id: x.id, projectId: x.projectId, order: x.order }));
+  fire(
+    commit(sorted.map((x, i) => (b) => b.update(ref('tasks', x.id), { projectId, order: orders[i], ...touched() }))),
+    t('errors.move'),
+  );
+  return () =>
+    fire(
+      commit(before.map((x) => (b) => b.update(ref('tasks', x.id), { projectId: x.projectId, order: x.order, ...touched() }))),
+      t('errors.move'),
+    );
+}
+
+/** Sets the status of several tasks at once. */
+export function setTasksStatus(tasks, status) {
+  fire(commit(tasks.map((x) => (b) => b.update(ref('tasks', x.id), taskPatchData(x, { status })))), t('errors.saveTask'));
 }
 
 /* ───────────── Tags ───────────── */

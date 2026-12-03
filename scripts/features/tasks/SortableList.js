@@ -61,11 +61,14 @@ function SortableItem({ id, children, disabled }) {
  * @param {(item: T, index: number) => any} props.renderItem
  * @param {(item: T, index: number) => any} [props.renderOverlay]
  * @param {boolean} [props.disabled]
+ * @param {(item: T, at: { clientX: number, clientY: number, pointerType: string }) => void} [props.onHold]
+ *   a finger held on an item and lifted without moving it (opens its context menu)
  */
-export function SortableList({ items, onMove, renderItem, renderOverlay, disabled }) {
+export function SortableList({ items, onMove, renderItem, renderOverlay, disabled, onHold }) {
   const [local, setLocal] = useState(items);
   const [activeId, setActiveId] = useState(null);
   const justDragged = useRef(0);
+  const touchStart = useRef(null);
 
   useEffect(() => {
     if (!activeId) setLocal(items);
@@ -80,11 +83,19 @@ export function SortableList({ items, onMove, renderItem, renderOverlay, disable
   const onDragStart = (e) => {
     setActiveId(String(e.active.id));
     haptic(12);
+    const ev = e.activatorEvent;
+    const pt = ev?.type?.startsWith('touch') ? (ev.touches?.[0] ?? ev.changedTouches?.[0]) : null;
+    touchStart.current = pt ? { clientX: pt.clientX, clientY: pt.clientY, pointerType: 'touch' } : null;
   };
   const onDragEnd = (e) => {
     setActiveId(null);
     justDragged.current = Date.now();
     const { active, over } = e;
+    if (onHold && touchStart.current && Math.hypot(e.delta.x, e.delta.y) < 8) {
+      const item = local.find((i) => i.id === active.id);
+      if (item) onHold(item, touchStart.current);
+      return;
+    }
     if (!over || active.id === over.id) return;
     const from = local.findIndex((i) => i.id === active.id);
     const to = local.findIndex((i) => i.id === over.id);
