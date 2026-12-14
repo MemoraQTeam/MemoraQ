@@ -20,6 +20,21 @@ import {
 } from '../../../libs/dnd-kit.js';
 import { haptic } from '../../utils/utils.js';
 
+/**
+ * Touch drags start only on an item's handle (`[data-drag-handle]`): pressing and holding the
+ * rest of the row opens its menu or, dragging, selects several rows.
+ */
+class HandleTouchSensor extends TouchSensor {}
+HandleTouchSensor.activators = [
+  {
+    eventName: 'onTouchStart',
+    handler: (event, options) =>
+      event.nativeEvent.target instanceof Element && !!event.nativeEvent.target.closest('[data-drag-handle]')
+        ? TouchSensor.activators[0].handler(event, options)
+        : false,
+  },
+];
+
 const dropAnimation = {
   duration: 260,
   easing: 'cubic-bezier(0.2, 0.9, 0.3, 1.15)',
@@ -52,7 +67,7 @@ function SortableItem({ id, children, disabled }) {
 }
 
 /**
- * Reorderable vertical list (mouse, long press and keyboard) with enter/exit
+ * Reorderable vertical list (mouse, the handle on touch screens, keyboard) with enter/exit
  * animations and a lifted "card" while dragging.
  * @template {{ id: string }} T
  * @param {object} props
@@ -62,7 +77,7 @@ function SortableItem({ id, children, disabled }) {
  * @param {(item: T, index: number) => any} [props.renderOverlay]
  * @param {boolean} [props.disabled]
  * @param {(item: T, at: { clientX: number, clientY: number, pointerType: string }) => void} [props.onHold]
- *   a finger held on an item and lifted without moving it (opens its context menu)
+ *   a finger held on an item's handle and lifted without moving it (opens its context menu)
  */
 export function SortableList({ items, onMove, renderItem, renderOverlay, disabled, onHold }) {
   const [local, setLocal] = useState(items);
@@ -76,7 +91,7 @@ export function SortableList({ items, onMove, renderItem, renderOverlay, disable
 
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
-    useSensor(TouchSensor, { activationConstraint: { delay: 220, tolerance: 8 } }),
+    useSensor(HandleTouchSensor, { activationConstraint: { delay: 120, tolerance: 8 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
 

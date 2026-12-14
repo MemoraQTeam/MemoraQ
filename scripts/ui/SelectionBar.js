@@ -19,8 +19,9 @@ import { CheckCheck } from './extraIcons.js';
  * @param {() => void} props.onClear
  * @param {() => void} [props.onSelectAll]
  * @param {boolean} [props.allSelected]
+ * @param {boolean} [props.active]  touch selection mode is on (shown even with nothing selected yet)
  */
-export function SelectionBar({ count, actions, onClear, onSelectAll, allSelected }) {
+export function SelectionBar({ count, actions, onClear, onSelectAll, allSelected, active = false }) {
   const isMobile = useIsMobile();
   const inline = isMobile ? actions.slice(0, 3) : actions;
   const overflow = isMobile ? actions.slice(3) : [];
@@ -28,7 +29,7 @@ export function SelectionBar({ count, actions, onClear, onSelectAll, allSelected
   return createPortal(
     html`
       <${AnimatePresence}>
-        ${count > 0 &&
+        ${(count > 0 || active) &&
         html`
           <${motion.div}
             role="toolbar"
@@ -77,10 +78,8 @@ export function SelectionBar({ count, actions, onClear, onSelectAll, allSelected
                   type="button"
                   className="selection-bar__action"
                   aria-label=${t('common.more')}
-                  onClick=${(e) => {
-                    const r = e.currentTarget.getBoundingClientRect();
-                    openContextMenu({ clientX: r.right, clientY: r.top }, overflow, { title: t('selection.count', { count }), touch: true });
-                  }}
+                  onClick=${(e) =>
+                    openContextMenu(null, overflow, { title: t('selection.count', { count }), touch: true, anchor: e.currentTarget })}
                 >
                   <${MoreHorizontal} size=${18} />
                   <span className="selection-bar__label">${t('common.more')}</span>

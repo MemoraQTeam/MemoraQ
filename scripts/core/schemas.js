@@ -1,8 +1,19 @@
 import { z } from '../../libs/zod.js';
 import { DATE_KEY_RE, TIME_RE } from './dates.js';
-import { PRIORITIES, PROJECT_STATUSES, TAG_COLORS, TASK_STATUSES, DEFAULT_PROJECT_ICON } from './model.js';
+import {
+  DEFAULT_PRIORITY,
+  DEFAULT_PROJECT_ICON,
+  mapLegacyPriority,
+  PRIORITIES,
+  PROJECT_STATUSES,
+  TAG_COLORS,
+  TASK_STATUSES,
+} from './model.js';
 
 /** Input validation schemas (shared by the app and the API). */
+
+/** One of PRIORITIES; old five-level values (none, low, medium, high) are still accepted and mapped. */
+export const prioritySchema = z.preprocess(mapLegacyPriority, z.enum(PRIORITIES));
 
 export const dateKeySchema = z.string().regex(DATE_KEY_RE, 'Invalid date, use YYYY-MM-DD');
 export const timeSchema = z.string().regex(TIME_RE, 'Invalid time, use HH:mm');
@@ -42,7 +53,7 @@ export const projectCreateSchema = z.object({
   name: z.string().trim().min(1, 'A name is required').max(200),
   description: z.string().max(5000).default(''),
   icon: z.string().trim().min(1).max(16).default(DEFAULT_PROJECT_ICON),
-  priority: z.enum(PRIORITIES).default('none'),
+  priority: prioritySchema.default(DEFAULT_PRIORITY),
   status: z.enum(PROJECT_STATUSES).default('active'),
   tagIds: tagIdsSchema.default([]),
   tagNames: tagNamesSchema.optional(),
@@ -58,7 +69,7 @@ export const projectUpdateSchema = z
     name: z.string().trim().min(1).max(200),
     description: z.string().max(5000),
     icon: z.string().trim().min(1).max(16),
-    priority: z.enum(PRIORITIES),
+    priority: prioritySchema,
     status: z.enum(PROJECT_STATUSES),
     tagIds: tagIdsSchema,
     addTagIds: tagIdsSchema,

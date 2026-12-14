@@ -78,7 +78,7 @@ export function ProjectPage() {
         <${Link} to="/projects" className="back-link">
           <${ChevronLeft} size=${18} /> ${t('nav.projects')}
         </${Link}>
-        <${ProjectMenu} project=${project} onDeleted=${() => navigate('/projects')} />
+        <${ProjectMenu} project=${project} inPage onDeleted=${() => navigate('/projects')} />
       </div>
 
       <${Header} project=${project} />
@@ -335,6 +335,7 @@ function ProjectContent({ projectId }) {
         key=${projectId}
         initialContent=${initial.doc}
         toolbarClassName="editor__toolbar--below-tabs"
+        selectZone=".shell__main"
         onChange=${(d) => {
           pending.current = d;
           setSaveState('pending');

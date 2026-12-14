@@ -1,77 +1,51 @@
-import { html } from '../../../libs/react.js';
+import { html, useRef } from '../../../libs/react.js';
 import { motion } from '../../../libs/motion.js';
-import { Archive, ArchiveRestore, Copy, MoreHorizontal, Pencil, Trash2 } from '../../../libs/icons.js';
+import { MoreHorizontal } from '../../../libs/icons.js';
 import { useNavigate } from '../../../libs/react-router.js';
 import { cx } from '../../utils/utils.js';
 import { t } from '../../i18n/index.js';
-import { Popover } from '../../ui/Popover.js';
-import { MenuItem, MenuSeparator } from '../../ui/Menu.js';
-import { openEditProject } from '../../ui/uiStore.js';
-import { confirmDeleteProject, duplicate, toggleArchive } from './actions.js';
+import { closeContextMenu, fromTouch, useContextMenuAnchor, useContextTrigger } from '../../ui/ContextMenu.js';
+import { openProjectMenu } from './actions.js';
 
-/** "⋯" menu of a project: edit, duplicate, archive, delete. */
-export function ProjectMenu({ project, onDeleted, className }) {
+/**
+ * "⋯" button of a project. A tap, a click, a right click or a long press opens the project's
+ * options menu below it (a sheet on phones).
+ * @param {{ project: object, onDeleted?: () => void, className?: string, inPage?: boolean }} props
+ *   inPage: the button sits on the project's own page
+ */
+export function ProjectMenu({ project, onDeleted, className, inPage = false }) {
   const navigate = useNavigate();
-  const archived = project.status === 'archived';
+  const ref = useRef(null);
+  const open = useContextMenuAnchor(ref);
+  const show = (e) =>
+    openProjectMenu(null, project, navigate, { anchor: ref.current, inPage, onDeleted, touch: fromTouch(e) });
+  const trigger = useContextTrigger(show);
   return html`
-    <${Popover}
-      title=${project.name}
-      placement="bottom-end"
-      trigger=${(p, open) => html`
-        <${motion.button}
-          ...${p}
-          type="button"
-          whileTap=${{ scale: 0.85 }}
-          onPointerDown=${(e) => e.stopPropagation()}
-          className=${cx('icon-btn icon-btn--sm', open && 'is-active', className)}
-          aria-label=${t('projects.options')}
-        >
-          <${MoreHorizontal} size=${18} />
-        </${motion.button}>
-      `}
+    <${motion.button}
+      ref=${ref}
+      type="button"
+      whileTap=${{ scale: 0.85 }}
+      ...${trigger}
+      onPointerDown=${(e) => {
+        // a press here belongs to the button, not to the card (selection, drag, long press)
+        e.stopPropagation();
+      }}
+      onTouchStart=${(e) => {
+        e.stopPropagation();
+        trigger.onTouchStart(e);
+      }}
+      onClick=${(e) => {
+        e.stopPropagation();
+        if (open) closeContextMenu();
+        else show(e);
+      }}
+      onKeyDown=${(e) => e.key === 'Enter' && e.stopPropagation()}
+      className=${cx('icon-btn icon-btn--sm', open && 'is-active', className)}
+      aria-label=${t('projects.options')}
+      aria-haspopup="menu"
+      aria-expanded=${open}
     >
-      ${(close) => html`
-        <div className="menu menu--wide">
-          <${MenuItem}
-            icon=${html`<${Pencil} size=${16} />`}
-            onSelect=${() => {
-              close();
-              openEditProject(project.id);
-            }}
-          >
-            ${t('projects.editDetails')}
-          </${MenuItem}>
-          <${MenuItem}
-            icon=${html`<${Copy} size=${16} />`}
-            onSelect=${() => {
-              close();
-              navigate(`/projects/${duplicate(project)}`);
-            }}
-          >
-            ${t('projects.duplicate')}
-          </${MenuItem}>
-          <${MenuItem}
-            icon=${archived ? html`<${ArchiveRestore} size=${16} />` : html`<${Archive} size=${16} />`}
-            onSelect=${() => {
-              close();
-              toggleArchive(project);
-            }}
-          >
-            ${archived ? t('projects.unarchive') : t('projects.archive')}
-          </${MenuItem}>
-          <${MenuSeparator} />
-          <${MenuItem}
-            danger
-            icon=${html`<${Trash2} size=${16} />`}
-            onSelect=${() => {
-              close();
-              void confirmDeleteProject(project, onDeleted);
-            }}
-          >
-            ${t('common.delete')}
-          </${MenuItem}>
-        </div>
-      `}
-    </${Popover}>
+      <${MoreHorizontal} size=${18} />
+    </${motion.button}>
   `;
 }

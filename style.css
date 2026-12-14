@@ -385,6 +385,113 @@ textarea::placeholder {
   user-select: none;
   -webkit-user-select: none;
 }
+/* ---------- Sideways scrolling hints (scripts/ui/scrollHints.js) ---------- */
+
+/* Any horizontal scroller fades out on the side that hides more content. */
+@property --fade-start {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@property --fade-end {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+[data-overflow] {
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
+  transition:
+    --fade-start var(--duration-fast),
+    --fade-end var(--duration-fast);
+}
+[data-overflow~='start'] {
+  --fade-start: 28px;
+}
+[data-overflow~='end'] {
+  --fade-end: 28px;
+}
+
+/* Rows with arrows: the arrow sits over the edge, on a fade of the row's own background. */
+.hscroll {
+  --hscroll-bg: var(--bg);
+  position: relative;
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+}
+.hscroll > :first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.hscroll__arrow {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  color: var(--fg);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast);
+  touch-action: manipulation;
+}
+.hscroll__arrow--start {
+  left: 0;
+  justify-items: start;
+  padding-left: 2px;
+  background: linear-gradient(90deg, var(--hscroll-bg) 45%, transparent);
+}
+.hscroll__arrow--end {
+  right: 0;
+  justify-items: end;
+  padding-right: 2px;
+  background: linear-gradient(270deg, var(--hscroll-bg) 45%, transparent);
+}
+.hscroll__arrow.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.hscroll__arrow svg {
+  display: grid;
+  box-sizing: content-box;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-sm);
+  transition: transform var(--duration-fast);
+}
+.hscroll__arrow:hover svg {
+  transform: scale(1.1);
+}
+.hscroll__arrow:active svg {
+  transform: scale(0.92);
+}
+/* Rows inside a padded strip (filters) keep their arrows clear of the page edge. */
+.filters__scroll .hscroll__arrow--start {
+  padding-left: var(--space-3);
+}
+.filters__scroll .hscroll__arrow--end {
+  padding-right: var(--space-3);
+}
+@media (min-width: 640px) {
+  .filters__scroll .hscroll__arrow--start {
+    padding-left: 2px;
+  }
+  .filters__scroll .hscroll__arrow--end {
+    padding-right: 2px;
+  }
+}
+.hscroll--toolbar {
+  --hscroll-bg: var(--bg);
+}
+[role='dialog'] .hscroll--toolbar {
+  --hscroll-bg: var(--bg-elev);
+}
+
 .no-scrollbar {
   scrollbar-width: none;
 }
@@ -629,6 +736,19 @@ textarea::placeholder {
   .segmented__label svg {
     display: none;
   }
+  .segmented--icons .segmented__label svg {
+    display: block;
+  }
+}
+/* Tabs that show only an icon (e.g. grid / list view). */
+.segmented--icons .segmented__tab {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  padding: 0;
+}
+.segmented--icons.segmented--sm .segmented__tab {
+  height: 30px;
 }
 
 /* ---------- Progress ---------- */
@@ -1021,8 +1141,11 @@ select.input {
   top: 0;
   left: 0;
   z-index: var(--z-popover);
-  min-width: 12rem;
+  min-width: min(12rem, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: var(--space-1-5);
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
@@ -1163,6 +1286,18 @@ select.input {
 }
 [data-select-id] {
   -webkit-touch-callout: none;
+}
+@media (pointer: coarse) {
+  [data-select-id] {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+/* Finger held on an item: it can now open its menu (lift) or start a selection box (drag). */
+.is-pressing {
+  outline: 2px solid var(--selection-ring);
+  outline-offset: 1px;
+  transition: outline-color var(--duration-fast);
 }
 .task-row.is-selected,
 .task-row.is-selected:hover {
@@ -1498,13 +1633,13 @@ select.input {
 /* ---------- Menus (popover content) ---------- */
 
 .menu {
-  min-width: 12rem;
+  min-width: min(12rem, 100%);
 }
 .menu--narrow {
-  min-width: 11rem;
+  min-width: min(11rem, 100%);
 }
 .menu--wide {
-  min-width: 13rem;
+  min-width: min(13rem, 100%);
 }
 .menu--scroll {
   min-width: 15rem;
@@ -1920,15 +2055,57 @@ select.input {
 
 /* ---------- Priority ---------- */
 
-.priority-urgent {
-  display: inline-grid;
+/* Three levels, each with its own color: red, yellow, green. */
+:root {
+  --priority-urgent: #e5372e;
+  --priority-urgent-fg: #fff;
+  --priority-pending: #f2c21b;
+  --priority-pending-fg: #4a3500;
+  --priority-postpone: #2f9e5b;
+  --priority-postpone-fg: #fff;
+}
+[data-theme='dark'] {
+  --priority-urgent: #f0524a;
+  --priority-pending: #f5cc3a;
+  --priority-postpone: #3db06b;
+}
+.priority-icon {
+  display: inline-block;
   flex-shrink: 0;
-  place-items: center;
-  border-radius: var(--radius-xs);
-  background: var(--inv);
-  font-weight: 900;
-  line-height: 1;
-  color: var(--inv-fg);
+  vertical-align: middle;
+}
+.priority-icon__bg {
+  fill: var(--priority-color);
+}
+.priority-icon--urgent {
+  --priority-color: var(--priority-urgent);
+  color: var(--priority-urgent-fg);
+}
+.priority-icon--pending {
+  --priority-color: var(--priority-pending);
+  color: var(--priority-pending-fg);
+}
+.priority-icon--postpone {
+  --priority-color: var(--priority-postpone);
+  color: var(--priority-postpone-fg);
+}
+/* The chip that picks a priority takes a light tint of its color. */
+.chip-btn--priority {
+  --priority-tint: transparent;
+  background: color-mix(in srgb, var(--priority-tint) 12%, transparent);
+}
+.chip-btn--urgent {
+  --priority-tint: var(--priority-urgent);
+}
+.chip-btn--pending {
+  --priority-tint: var(--priority-pending);
+}
+.chip-btn--postpone {
+  --priority-tint: var(--priority-postpone);
+}
+.chip-btn--priority:hover,
+.chip-btn--priority.is-active {
+  background: color-mix(in srgb, var(--priority-tint) 24%, transparent);
 }
 
 /* ---------- Tags ---------- */
@@ -2682,6 +2859,27 @@ select.input {
 .editor {
   position: relative;
 }
+/* Blocks selected by dragging a box over the page (see BlockSelect.js). */
+.block-select {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+.block-select__item {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: var(--radius-md);
+  /* see-through: the layer sits over the text */
+  background: color-mix(in srgb, var(--fg) 9%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 30%, transparent);
+}
+.editor:has(> .block-select[data-active]) .rich-text ::selection,
+.editor:has(> .block-select[data-active]) .rich-text::selection {
+  background: transparent;
+  color: var(--fg);
+}
 .editor__toolbar {
   position: sticky;
   top: 0;
@@ -2740,7 +2938,10 @@ select.input {
   gap: 2px;
   min-width: 0;
   overflow-x: auto;
-  mask-image: linear-gradient(90deg, #000 calc(100% - 16px), transparent);
+}
+.mtb__scroller {
+  flex: 1;
+  --hscroll-bg: var(--bg-elev);
 }
 .mtb__end {
   display: flex;
@@ -2788,6 +2989,31 @@ select.input {
 .mtb__panel {
   overflow: hidden;
   border-bottom: 1px solid var(--border);
+}
+/* In the page (not typing): bar first, panels drop below it. */
+.mtb--inline {
+  display: flex;
+  flex-direction: column-reverse;
+}
+.mtb--inline .mtb__panel {
+  border-top: 1px solid var(--border);
+  border-bottom: 0;
+}
+.mtb--inline .mtb__bar {
+  height: 46px;
+  padding: 0 var(--space-1);
+}
+.editor__toolbar--mobile {
+  margin: 0 calc(var(--space-1) * -1) var(--space-3);
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background: color-mix(in srgb, var(--bg-elev) 94%, transparent);
+  box-shadow: var(--shadow-sm);
+}
+.editor__toolbar--mobile .mtb__scroller {
+  --hscroll-bg: var(--bg-elev);
 }
 .mtb__panel-inner {
   display: flex;
@@ -3567,21 +3793,34 @@ select.input {
   gap: var(--space-3);
   margin-bottom: var(--space-5);
 }
+.filters__scroll {
+  max-width: none;
+  margin: 0 calc(var(--space-4) * -1);
+}
 .filters__controls {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  margin: 0 calc(var(--space-4) * -1);
   padding: 0 var(--space-4);
   overflow-x: auto;
 }
 @media (min-width: 640px) {
+  /* Search and controls share a row while they fit; otherwise the controls take the next
+     row (and scroll sideways, with arrows, if even that is too narrow). */
   .filters {
     flex-direction: row;
+    flex-wrap: wrap;
     align-items: center;
   }
-  .filters__controls {
+  .filters > .search-field {
+    flex: 1 1 16rem;
+  }
+  .filters__scroll {
+    flex: 0 1 auto;
+    max-width: 100%;
     margin: 0;
+  }
+  .filters__controls {
     padding: 0;
   }
 }
@@ -3665,15 +3904,19 @@ select.input {
   width: 32px;
   height: 32px;
 }
-@media (min-width: 640px) and (hover: hover) {
+/* "⋯" is always visible: a soft button that darkens on hover / while its menu is open. */
+.project-card__menu {
+  color: var(--fg-muted);
+}
+.project-card__menu:hover,
+.project-card__menu.is-active {
+  background: var(--bg-muted);
+  color: var(--fg);
+}
+@media (pointer: coarse) {
   .project-card__menu {
-    opacity: 0;
-    transition: opacity var(--duration-fast);
-  }
-  .project-card:hover .project-card__menu,
-  .project-card__menu:focus-visible,
-  .project-card__menu.is-active {
-    opacity: 1;
+    width: 40px;
+    height: 40px;
   }
 }
 .project-card__name {
@@ -3708,6 +3951,124 @@ select.input {
 }
 .project-card__percent {
   color: var(--fg);
+}
+
+/* List view: one row per project. Columns collapse as the screen narrows. */
+.project-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  margin-bottom: var(--space-3);
+}
+.project-row {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) minmax(0, 11rem) 7.5rem 32px auto;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 60px;
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background: var(--bg-elev);
+  cursor: pointer;
+  transition:
+    border-color var(--duration-fast),
+    background-color var(--duration-fast);
+}
+.project-row:hover {
+  border-color: var(--border-strong);
+}
+.project-row.is-faded {
+  opacity: 0.7;
+}
+.project-row.is-selected,
+.project-row.is-selected:hover {
+  border-color: var(--fg);
+  background: var(--selection-bg);
+  box-shadow: 0 0 0 1px var(--fg);
+}
+.project-row__icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-muted);
+  font-size: 22px;
+  line-height: 1;
+}
+.project-row__main {
+  min-width: 0;
+}
+.project-row__name {
+  font-size: var(--text-md);
+  font-weight: 600;
+  letter-spacing: var(--tracking-tight);
+}
+.project-row__sub {
+  margin-top: 2px;
+  font-size: var(--text-sm);
+  color: var(--fg-muted);
+}
+.project-row__tags {
+  min-width: 0;
+  overflow: hidden;
+}
+.project-row__progress {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  font-size: var(--text-xs);
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+.project-row__status {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.project-row .project-card__priority {
+  width: 32px;
+  height: 32px;
+}
+@media (max-width: 1023px) {
+  .project-row {
+    grid-template-columns: 40px minmax(0, 1fr) 6.5rem 32px auto;
+  }
+  .project-row__tags {
+    display: none;
+  }
+}
+@media (max-width: 639px) {
+  .project-row {
+    grid-template-columns: 36px minmax(0, 1fr) auto 28px auto;
+    gap: var(--space-2-5);
+    padding-left: var(--space-2-5);
+  }
+  .project-row__icon {
+    width: 36px;
+    height: 36px;
+    font-size: 20px;
+  }
+  .project-row__progress .project-row__status {
+    display: none;
+  }
+  .project-row .project-card__priority {
+    width: 28px;
+  }
+}
+/* Very narrow phones: the name gets the room (progress is on the project's page). */
+@media (max-width: 359px) {
+  .project-row {
+    grid-template-columns: 36px minmax(0, 1fr) 28px auto;
+  }
+  .project-row__progress {
+    display: none;
+  }
+}
+.skeleton--row {
+  height: 60px;
+  border-radius: var(--radius-xl);
 }
 
 /* ---------- Project dialog ---------- */
@@ -3931,12 +4292,21 @@ select.input {
 .task-row.is-overlay .task-row__grip {
   opacity: 1;
 }
-@media (max-width: 639px) {
+/* Touch screens drag from the handle only, so it shows the grip and is easy to hit. */
+@media (max-width: 639px), (pointer: coarse) {
   .task-row__index {
     opacity: 0;
   }
   .task-row__grip {
-    opacity: 0.6;
+    opacity: 0.7;
+  }
+}
+@media (pointer: coarse) {
+  .task-row__handle {
+    align-self: stretch;
+    width: 32px;
+    margin: calc(var(--space-2) * -1) 0 calc(var(--space-2) * -1) calc(var(--space-2) * -1);
+    padding-left: var(--space-2);
   }
 }
 .task-row__time {

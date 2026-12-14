@@ -18,13 +18,25 @@ import { useIsMobile } from '../hooks/useMediaQuery.js';
 import { Modal } from './Modal.js';
 import { MenuItem, MenuLabel, MenuSeparator } from './Menu.js';
 import { isTopLayer, popLayer, pushLayer } from './layers.js';
+import { isTouchSelecting, TOUCH_HOLD_MS } from './selection.js';
 
-const useContextMenu = create(() => ({ open: false, x: 0, y: 0, items: [], title: '', openedAt: 0, touch: false }));
+const useContextMenu = create(() => ({
+  open: false,
+  x: 0,
+  y: 0,
+  anchor: null,
+  anchorEl: null,
+  items: [],
+  title: '',
+  openedAt: 0,
+  touch: false,
+}));
 
 /**
- * @param {{ clientX?: number, clientY?: number, preventDefault?: () => void } | { x: number, y: number }} at
+ * @param {{ clientX?: number, clientY?: number, preventDefault?: () => void } | { x: number, y: number } | null} at
  * @param {Array<object|'-'>} items
- * @param {{ title?: string, touch?: boolean }} [opts]
+ * @param {{ title?: string, touch?: boolean, anchor?: Element }} [opts]
+ *   anchor: open next to this element (e.g. a "⋯" button) instead of at the pointer
  */
 export function openContextMenu(at, items, opts = {}) {
   at?.preventDefault?.();
@@ -36,10 +48,13 @@ export function openContextMenu(at, items, opts = {}) {
   const visible = items.filter(Boolean);
   if (!visible.some((i) => i !== '-' && !i.heading)) return;
   haptic(10);
+  const r = opts.anchor?.getBoundingClientRect();
   useContextMenu.setState({
     open: true,
-    x: at?.clientX ?? at?.x ?? window.innerWidth / 2,
-    y: at?.clientY ?? at?.y ?? window.innerHeight / 2,
+    anchor: r ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom } : null,
+    anchorEl: opts.anchor ?? null,
+    x: at?.clientX ?? at?.x ?? (r ? r.right : window.innerWidth / 2),
+    y: at?.clientY ?? at?.y ?? (r ? r.bottom : window.innerHeight / 2),
     items: visible,
     title: opts.title ?? '',
     openedAt: now,
@@ -47,7 +62,10 @@ export function openContextMenu(at, items, opts = {}) {
   });
 }
 
-export const closeContextMenu = () => useContextMenu.setState({ open: false });
+export const closeContextMenu = () => useContextMenu.setState({ open: false, anchorEl: null });
+
+/** Whether the menu is open next to the element in `ref` (to show its button as pressed). */
+export const useContextMenuAnchor = (ref) => useContextMenu((s) => s.open && !!s.anchorEl && s.anchorEl === ref.current);
 export const isContextMenuOpen = () => useContextMenu.getState().open;
 
 /** Separators only between groups: no leading, trailing or doubled ones. */
@@ -87,9 +105,55 @@ function Items({ items, onClose }) {
   });
 }
 
+/** Visible part of the screen (excludes the on-screen keyboard), with a margin. */
+export function visibleBounds(pad = 8) {
+  const vv = window.visualViewport;
+  const left = vv ? vv.offsetLeft : 0;
+  const top = vv ? vv.offsetTop : 0;
+  const width = vv ? vv.width : window.innerWidth;
+  const height = vv ? vv.height : window.innerHeight;
+  return { left: left + pad, top: top + pad, right: left + width - pad, bottom: top + height - pad };
+}
+
+/**
+ * Where a menu of `w`×`h` goes so it stays fully on screen: next to the pointer (flipping
+ * to the other side when there is no room) or below/above an anchor, aligned to its end.
+ * When it is taller than the room available it gets a max height and scrolls.
+ */
+export function placeMenu({ x, y, anchor }, w, h) {
+  const b = visibleBounds();
+  const gap = anchor ? 4 : 2;
+  const clampX = (v) => Math.min(Math.max(v, b.left), Math.max(b.left, b.right - w));
+  let left;
+  let top;
+  let maxHeight = b.bottom - b.top;
+  if (anchor) {
+    const below = b.bottom - anchor.bottom - gap;
+    const above = anchor.top - gap - b.top;
+    const down = h <= below || below >= above;
+    maxHeight = Math.max(120, down ? below : above);
+    const height = Math.min(h, maxHeight);
+    top = down ? anchor.bottom + gap : anchor.top - gap - height;
+    left = anchor.right - w;
+    if (left < b.left) left = anchor.left;
+    left = clampX(left);
+    top = Math.min(Math.max(top, b.top), Math.max(b.top, b.bottom - height));
+  } else {
+    left = x + gap + w <= b.right ? x + gap : x - gap - w;
+    left = clampX(left);
+    const height = Math.min(h, maxHeight);
+    if (y + gap + height <= b.bottom) top = y + gap;
+    else if (y - gap - height >= b.top) top = y - gap - height;
+    else top = Math.max(b.top, b.bottom - height);
+  }
+  const originX = left + w / 2 < x ? 'right' : 'left';
+  const originY = top + Math.min(h, maxHeight) / 2 < y ? 'bottom' : 'top';
+  return { left, top, maxHeight, origin: `${originX} ${originY}` };
+}
+
 /** Mounted once in App. */
 export function ContextMenuHost() {
-  const { open, x, y, items, title, touch } = useContextMenu();
+  const { open, x, y, anchor, items, title, touch } = useContextMenu();
   const isMobile = useIsMobile();
   const asSheet = isMobile || (touch && window.innerWidth < 900);
   const location = useLocation();
@@ -104,21 +168,16 @@ export function ContextMenuHost() {
     if (!open || asSheet) return setPos(null);
     const el = ref.current;
     if (!el) return;
-    const { width, height } = el.getBoundingClientRect();
-    const pad = 8;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    let left = x + 2;
-    let top = y + 2;
-    if (left + width > vw - pad) left = Math.max(pad, x - width - 2);
-    if (top + height > vh - pad) top = Math.max(pad, vh - height - pad);
-    setPos({ left, top, origin: `${left < x ? 'right' : 'left'} ${top < y ? 'bottom' : 'top'}` });
-  }, [open, asSheet, x, y, items]);
+    // layout sizes: the opening animation scales the box, which would skew a measured rect
+    setPos(placeMenu({ x, y, anchor }, el.offsetWidth, el.scrollHeight));
+  }, [open, asSheet, x, y, anchor, items]);
 
   useEffect(() => {
     if (!open || asSheet) return;
     pushLayer(id);
     const onDown = (e) => {
+      // a press on the button that opened it is left to that button (it closes the menu)
+      if (useContextMenu.getState().anchorEl?.contains(e.target)) return;
       if (!ref.current?.contains(e.target)) closeContextMenu();
     };
     const onKey = (e) => {
@@ -173,7 +232,13 @@ export function ContextMenuHost() {
             ref=${ref}
             role="menu"
             className=${cx('context-menu popover')}
-            style=${{ left: pos?.left ?? x, top: pos?.top ?? y, visibility: pos ? 'visible' : 'hidden', transformOrigin: pos?.origin }}
+            style=${{
+              left: pos?.left ?? x,
+              top: pos?.top ?? y,
+              maxHeight: pos?.maxHeight,
+              visibility: pos ? 'visible' : 'hidden',
+              transformOrigin: pos?.origin,
+            }}
             initial=${{ opacity: 0, scale: 0.95 }}
             animate=${{ opacity: 1, scale: 1 }}
             exit=${{ opacity: 0, scale: 0.97, transition: { duration: 0.1 } }}
@@ -200,19 +265,41 @@ export const fromTouch = (e) =>
   e?.pointerType === 'touch' || e?.nativeEvent?.pointerType === 'touch' || Date.now() - lastTouch < 1000;
 
 /**
- * Opens a context menu with right click (mouse) and with a long press (touch, about 450 ms
- * without moving). Spread the returned handlers on the element. The click that ends a long
- * press is swallowed so the item does not also open.
+ * Opens a context menu with right click (mouse) and with a long press (touch). Spread the
+ * returned handlers on the element.
+ *
+ * Long press: after `delay` ms without moving the item is "pressed" (haptic + highlight).
+ * Lifting the finger then, or holding until `openAfter`, opens the menu. Dragging once pressed
+ * draws a selection box instead (see useMarquee), so the menu is dropped. The click that ends a
+ * long press is swallowed so the item does not also open.
  * @param {(at: { clientX: number, clientY: number, pointerType?: string }) => void} onOpen
- * @param {{ delay?: number, longPress?: boolean }} [opts]  longPress: false when something else
- *   (e.g. drag and drop) already handles the long press
+ * @param {{ delay?: number, openAfter?: number, longPress?: boolean }} [opts]  longPress: false
+ *   when something else already handles the long press
  */
-export function useContextTrigger(onOpen, { delay = 450, longPress = true } = {}) {
-  const state = useRef({ timer: 0, x: 0, y: 0, fired: false });
+export function useContextTrigger(onOpen, { delay = TOUCH_HOLD_MS, openAfter = 700, longPress = true } = {}) {
+  const state = useRef({ timer: 0, timer2: 0, id: null, x: 0, y: 0, armed: false, fired: false, el: null });
   const cbRef = useRef(onOpen);
   cbRef.current = onOpen;
-  useEffect(() => () => clearTimeout(state.current.timer), []);
-  const cancel = () => clearTimeout(state.current.timer);
+  const reset = () => {
+    const st = state.current;
+    clearTimeout(st.timer);
+    clearTimeout(st.timer2);
+    st.armed = false;
+    st.id = null;
+    st.el?.classList.remove('is-pressing');
+    st.el = null;
+  };
+  useEffect(() => reset, []);
+  const fire = () => {
+    const st = state.current;
+    const at = { clientX: st.x, clientY: st.y, pointerType: 'touch' };
+    const skip = st.fired || isTouchSelecting();
+    reset();
+    if (skip) return;
+    st.fired = true;
+    cbRef.current(at);
+  };
+  const touchOf = (e) => [...e.changedTouches].find((t) => t.identifier === state.current.id);
   const handlers = {
     onContextMenu: (e) => {
       e.preventDefault();
@@ -224,24 +311,35 @@ export function useContextTrigger(onOpen, { delay = 450, longPress = true } = {}
   if (!longPress) return handlers;
   return {
     ...handlers,
-    onPointerDown: (e) => {
-      if (e.pointerType === 'mouse') return;
+    // touch events rather than pointer events: the browser cancels a pointer when it thinks
+    // the finger is scrolling or selecting text, which would lose the hold
+    onTouchStart: (e) => {
+      reset();
+      if (e.touches.length !== 1) return;
       const st = state.current;
+      const t = e.touches[0];
       st.fired = false;
-      st.x = e.clientX;
-      st.y = e.clientY;
-      cancel();
+      st.id = t.identifier;
+      st.x = t.clientX;
+      st.y = t.clientY;
+      st.el = e.currentTarget;
       st.timer = window.setTimeout(() => {
-        st.fired = true;
-        cbRef.current({ clientX: st.x, clientY: st.y, pointerType: 'touch' });
+        st.armed = true;
+        st.el?.classList.add('is-pressing');
+        haptic(8);
+        st.timer2 = window.setTimeout(fire, Math.max(0, openAfter - delay));
       }, delay);
     },
-    onPointerMove: (e) => {
-      const st = state.current;
-      if (Math.hypot(e.clientX - st.x, e.clientY - st.y) > 10) cancel();
+    onTouchMove: (e) => {
+      const t = touchOf(e);
+      if (t && Math.hypot(t.clientX - state.current.x, t.clientY - state.current.y) > 10) reset();
     },
-    onPointerUp: cancel,
-    onPointerCancel: cancel,
+    onTouchEnd: (e) => {
+      if (!touchOf(e)) return;
+      if (state.current.armed) fire();
+      else reset();
+    },
+    onTouchCancel: reset,
     onClickCapture: (e) => {
       if (state.current.fired) {
         state.current.fired = false;

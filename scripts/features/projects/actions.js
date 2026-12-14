@@ -11,6 +11,8 @@ import { openContextMenu } from '../../ui/ContextMenu.js';
 import { getClipboard, putOnClipboard, usesAppClipboard } from '../../ui/clipboard.js';
 import { clearSelection, getSelection, setSelection } from '../../ui/selection.js';
 import { ClipboardPaste, CopyPlus, SquareDashed } from '../../ui/extraIcons.js';
+import { PriorityIcon } from '../../ui/Priority.js';
+import { PRIORITIES } from '../../core/index.js';
 
 /**
  * Asks for confirmation, deletes the project (with its tasks and page) and offers undo.
@@ -101,9 +103,22 @@ export function archiveMany(projects, archive) {
   });
 }
 
-export async function deleteMany(projects) {
+/** Sets the priority of several projects at once, with undo. */
+export function setPriorityMany(projects, priority) {
+  const changing = projects.filter((p) => p.priority !== priority);
+  if (!changing.length) return;
+  changing.forEach((p) => updateProject(p.id, { priority }));
+  if (changing.length > 1) {
+    toast(t('projects.priorityMany', { count: changing.length, priority: t(`priority.${priority}`) }), {
+      action: undoAction(() => changing.forEach((p) => updateProject(p.id, { priority: p.priority }))),
+    });
+  }
+}
+
+/** @param {object[]} projects @param {() => void} [after] runs once deletion is confirmed */
+export async function deleteMany(projects, after) {
   if (projects.length === 1) {
-    const ok = await confirmDeleteProject(projects[0]);
+    const ok = await confirmDeleteProject(projects[0], after);
     if (ok) clearSelection();
     return;
   }
@@ -115,6 +130,7 @@ export async function deleteMany(projects) {
   });
   if (!ok) return;
   clearSelection();
+  after?.();
   try {
     const undos = await Promise.all(projects.map((p) => deleteProject(p.id)));
     toast(t('projects.deletedMany', { count: projects.length }), {
@@ -126,28 +142,40 @@ export async function deleteMany(projects) {
 }
 
 /**
- * Context menu of a project card. Acts on the whole selection when the card is part of it.
- * @param {{ clientX: number, clientY: number, pointerType?: string }} at
+ * Options menu of a project: right click or long press on its card, and its "⋯" button.
+ * On the projects page it acts on the whole selection when the card is part of it.
+ * @param {{ clientX: number, clientY: number, pointerType?: string } | null} at
  * @param {object} project
  * @param {(path: string) => void} navigate
- * @param {{ touch?: boolean }} [opts]
+ * @param {{ touch?: boolean, anchor?: Element, inPage?: boolean, onDeleted?: () => void }} [opts]
+ *   anchor: open below this element (the "⋯" button) instead of at the pointer;
+ *   inPage: opened from the project's own page (no "Open", no selection).
  */
-export function openProjectMenu(at, project, navigate, { touch = false } = {}) {
+export function openProjectMenu(at, project, navigate, { touch = false, anchor, inPage = false, onDeleted } = {}) {
   const sel = getSelection();
-  const inSelection = sel.scope === PROJECTS_SCOPE && sel.ids.includes(project.id);
-  if (!inSelection && !touch) setSelection(PROJECTS_SCOPE, [project.id], { anchor: project.id });
+  const inSelection = !inPage && sel.scope === PROJECTS_SCOPE && sel.ids.includes(project.id);
+  if (!inSelection && !touch && !anchor && !inPage) setSelection(PROJECTS_SCOPE, [project.id], { anchor: project.id });
   const projects = inSelection ? projectsByIds(sel.ids) : [project];
   const many = projects.length > 1;
   const allArchived = projects.every((p) => p.status === 'archived');
   const ic = (C) => html`<${C} size=${16} />`;
+  const priority = projects.every((p) => p.priority === projects[0].priority) ? projects[0].priority : null;
   openContextMenu(
     at,
     [
-      !many && { label: t('common.open'), icon: ic(ExternalLink), hint: 'Enter', onSelect: () => navigate(`/projects/${project.id}`) },
+      !many && !inPage && { label: t('common.open'), icon: ic(ExternalLink), hint: 'Enter', onSelect: () => navigate(`/projects/${project.id}`) },
       !many && { label: t('projects.editDetails'), icon: ic(Pencil), onSelect: () => openEditProject(project.id) },
       '-',
+      { heading: t('priority.title') },
+      ...[...PRIORITIES].reverse().map((p) => ({
+        label: t(`priority.${p}`),
+        icon: html`<${PriorityIcon} priority=${p} size=${16} />`,
+        checked: p === priority,
+        onSelect: () => setPriorityMany(projects, p),
+      })),
+      '-',
       { label: t('common.copy'), icon: ic(Copy), hint: `${modKey}+C`, onSelect: () => copyProjects(projects) },
-      {
+      !inPage && {
         label: t('clipboard.paste'),
         icon: ic(ClipboardPaste),
         hint: `${modKey}+V`,
@@ -161,7 +189,7 @@ export function openProjectMenu(at, project, navigate, { touch = false } = {}) {
         icon: ic(allArchived ? ArchiveRestore : Archive),
         onSelect: () => archiveMany(projects, !allArchived),
       },
-      touch && {
+      touch && !inPage && {
         label: t('selection.select'),
         icon: ic(SquareDashed),
         onSelect: () => setSelection(PROJECTS_SCOPE, inSelection ? sel.ids : [project.id], { anchor: project.id, mode: true }),
@@ -172,10 +200,14 @@ export function openProjectMenu(at, project, navigate, { touch = false } = {}) {
         icon: ic(Trash2),
         hint: t('keys.delete'),
         danger: true,
-        onSelect: () => deleteMany(projects),
+        onSelect: () => deleteMany(projects, onDeleted),
       },
     ],
-    { title: many ? t('selection.count', { count: projects.length }) : `${project.icon} ${project.name || t('common.untitled')}`, touch },
+    {
+      title: many ? t('selection.count', { count: projects.length }) : `${project.icon} ${project.name || t('common.untitled')}`,
+      touch,
+      anchor,
+    },
   );
 }
 

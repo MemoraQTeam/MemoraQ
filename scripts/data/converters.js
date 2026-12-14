@@ -5,6 +5,7 @@ import {
   DEFAULT_PROJECT_ICON,
   DEFAULT_SETTINGS,
   emptyApiPermissions,
+  normalizePriority,
   SCHEMA_VERSION,
 } from '../core/index.js';
 
@@ -34,7 +35,7 @@ export function toProject(s) {
     name: d.name ?? '',
     description: d.description ?? '',
     icon: d.icon || DEFAULT_PROJECT_ICON,
-    priority: d.priority ?? 'none',
+    priority: normalizePriority(d.priority),
     status: d.status ?? 'active',
     tagIds: list(d.tagIds),
     order: num(d.order),

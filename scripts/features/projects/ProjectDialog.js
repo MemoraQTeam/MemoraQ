@@ -1,7 +1,7 @@
 import { html, useEffect, useState } from '../../../libs/react.js';
 import { useNavigate } from '../../../libs/react-router.js';
 import { motion } from '../../../libs/motion.js';
-import { DEFAULT_PROJECT_ICON, PROJECT_STATUSES } from '../../core/index.js';
+import { DEFAULT_PRIORITY, DEFAULT_PROJECT_ICON, PROJECT_STATUSES } from '../../core/index.js';
 import { useProject } from '../../data/hooks.js';
 import { createProject, updateProject } from '../../data/repo.js';
 import { cx, haptic, modKey } from '../../utils/utils.js';
@@ -26,7 +26,7 @@ export function ProjectDialog() {
   const [icon, setIcon] = useState(DEFAULT_PROJECT_ICON);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [priority, setPriority] = useState('none');
+  const [priority, setPriority] = useState(DEFAULT_PRIORITY);
   const [status, setStatus] = useState('active');
   const [tagIds, setTagIds] = useState([]);
   const isEdit = req?.mode === 'edit';
@@ -44,7 +44,7 @@ export function ProjectDialog() {
       setIcon(SUGGESTED[Math.floor(Math.random() * SUGGESTED.length)]);
       setName('');
       setDescription('');
-      setPriority('none');
+      setPriority(DEFAULT_PRIORITY);
       setStatus('active');
       setTagIds([]);
     }

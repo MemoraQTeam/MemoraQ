@@ -1,4 +1,5 @@
 import { html } from '../../libs/react.js';
+import { HScroll } from '../ui/scrollHints.js';
 import { motion } from '../../libs/motion.js';
 import { useEditorState } from '../../libs/tiptap.js';
 import {
@@ -125,8 +126,9 @@ export function Toolbar({ editor, onRequest, className }) {
   ];
 
   return html`
-    <div
-      className=${cx('toolbar no-scrollbar', className)}
+    <${HScroll}
+      className=${cx('toolbar', className)}
+      wrapperClassName="hscroll--toolbar"
       onMouseDown=${(e) => {
         if (e.target.tagName !== 'INPUT') e.preventDefault();
       }}
@@ -330,6 +332,6 @@ export function Toolbar({ editor, onRequest, className }) {
               <${TableIcon} size=${ICON} />
             </${ToolButton}>
           `}
-    </div>
+    </${HScroll}>
   `;
 }

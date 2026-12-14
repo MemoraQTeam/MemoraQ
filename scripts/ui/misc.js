@@ -19,6 +19,8 @@ export function Segmented({ value, onChange, options, layoutId, className, size 
             type="button"
             role="tab"
             aria-selected=${active}
+            title=${o.title}
+            aria-label=${o.title}
             onClick=${() => onChange(o.value)}
             className=${cx('segmented__tab', active && 'is-active')}
           >

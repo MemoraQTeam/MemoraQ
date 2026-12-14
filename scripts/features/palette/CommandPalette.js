@@ -14,7 +14,7 @@ import {
   Search,
   Settings,
 } from '../../../libs/icons.js';
-import { PRIORITY_META, scoreMatch } from '../../core/index.js';
+import { scoreMatch } from '../../core/index.js';
 import { useProjects, useProjectsMap, useSettings, useTasks } from '../../data/hooks.js';
 import { updateSettings } from '../../data/repo.js';
 import { cx } from '../../utils/utils.js';
@@ -149,11 +149,7 @@ export function CommandPalette() {
         group: t('nav.projects'),
         label: p.name,
         hint:
-          p.status === 'archived'
-            ? t('projectStatus.archived')
-            : PRIORITY_META[p.priority].weight
-              ? t(`priority.${p.priority}`)
-              : undefined,
+          p.status === 'archived' ? t('projectStatus.archived') : t(`priority.${p.priority}`),
         icon: emoji(p.icon),
         score: scoreMatch(query, [{ text: p.name, weight: 3 }, { text: p.description }]) * (p.status === 'archived' ? 0.5 : 1),
         run: go(() => navigate(`/projects/${p.id}`)),

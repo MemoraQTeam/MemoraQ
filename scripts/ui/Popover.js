@@ -55,18 +55,29 @@ export function Popover({
     const floating = floatingRef.current;
     if (!anchor || !floating) return;
     return autoUpdate(anchor, floating, () => {
+      // the part of the screen the user sees (smaller than the window while a phone keyboard is up)
+      const vv = window.visualViewport;
+      const rootBoundary = vv
+        ? { x: vv.offsetLeft, y: vv.offsetTop, width: vv.width, height: vv.height }
+        : 'viewport';
+      const edges = { padding: 8, rootBoundary };
       computePosition(anchor, floating, {
         placement,
         strategy: 'fixed',
         middleware: [
           offset(6),
-          flip({ padding: 8 }),
-          shift({ padding: 8 }),
+          // the side with more room when neither fits whole
+          flip({ ...edges, fallbackStrategy: 'bestFit' }),
+          shift(edges),
           size({
-            padding: 8,
-            apply({ availableHeight, rects, elements }) {
-              elements.floating.style.maxHeight = `${Math.max(160, availableHeight)}px`;
-              if (matchWidth) elements.floating.style.minWidth = `${rects.reference.width}px`;
+            ...edges,
+            apply({ availableHeight, availableWidth, rects, elements }) {
+              // never taller or wider than the room left: the content scrolls instead
+              Object.assign(elements.floating.style, {
+                maxHeight: `${Math.max(96, Math.floor(availableHeight))}px`,
+                maxWidth: `${Math.max(160, Math.floor(availableWidth))}px`,
+              });
+              if (matchWidth) elements.floating.style.minWidth = `${Math.min(rects.reference.width, availableWidth)}px`;
             },
           }),
         ],

@@ -20,8 +20,10 @@ import {
   isValidTimeZone,
   LANGUAGES,
   positionSchema,
+  mapLegacyPriority,
   PRIORITIES,
   PRIORITY_META,
+  prioritySchema,
   PROJECT_STATUSES,
   projectCreateSchema,
   projectUpdateSchema,
@@ -115,7 +117,7 @@ const projectFilters = {
   status: strs.optional().describe(`Statuses: ${PROJECT_STATUSES.join(', ')}`),
   includeArchived: z.boolean().optional().describe('false to hide archived ones'),
   priority: strs.optional().describe(`Priorities: ${PRIORITIES.join(', ')}`),
-  minPriority: z.enum(PRIORITIES).optional().describe('Minimum priority'),
+  minPriority: prioritySchema.optional().describe('Minimum priority'),
   tag: strs.optional().describe('Tag IDs or names'),
   tagMode: z.enum(['any', 'all']).optional().describe('any (default): at least one tag; all: every tag'),
   q: z.string().optional().describe('Text to search in name and description'),
@@ -158,11 +160,11 @@ async function filterProjects(brain, q) {
   const status = oneOf(strList(q.status), PROJECT_STATUSES, 'status');
   if (status.length) items = items.filter((p) => status.includes(p.status));
   if (q.includeArchived === false) items = items.filter((p) => p.status !== 'archived');
-  const priority = oneOf(strList(q.priority), PRIORITIES, 'priority');
+  const priority = oneOf(strList(q.priority).map(mapLegacyPriority), PRIORITIES, 'priority');
   if (priority.length) items = items.filter((p) => priority.includes(p.priority));
   const minPriority = str(q.minPriority);
   if (minPriority) {
-    const w = PRIORITY_META[oneOf([minPriority], PRIORITIES, 'minPriority')[0]].weight;
+    const w = PRIORITY_META[oneOf([mapLegacyPriority(minPriority)], PRIORITIES, 'minPriority')[0]].weight;
     items = items.filter((p) => PRIORITY_META[p.priority].weight >= w);
   }
   const tags = strList(q.tag).length ? await brain.resolveTagRefs(strList(q.tag)) : [];
@@ -570,7 +572,7 @@ export const ACTIONS = [
     example: {
       name: 'Website launch',
       icon: '🚀',
-      priority: 'high',
+      priority: 'urgent',
       tagNames: ['Work'],
       content: '# Goal\n\nShip before **March**.',
     },

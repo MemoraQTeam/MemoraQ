@@ -65,7 +65,7 @@ export const TaskRow = forwardRef(function TaskRow(
     <div ref=${ref} ...${rest} onClick=${onOpen} className=${cx('task-row tap', overlay && 'is-overlay', className)}>
       ${draggable &&
       html`
-        <span className="task-row__handle">
+        <span className="task-row__handle" data-drag-handle>
           ${index != null && html`<span className="task-row__index tabular">${index + 1}</span>`}
           <${GripVertical} size=${16} className="task-row__grip" />
         </span>

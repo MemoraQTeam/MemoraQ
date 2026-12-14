@@ -11,15 +11,29 @@ export const SCHEMA_VERSION = 1;
 
 /* ───────────────────────── Enumerations ───────────────────────── */
 
-export const PRIORITIES = /** @type {const} */ (['none', 'low', 'medium', 'high', 'urgent']);
+/** Three levels, from least to most pressing. Each has its own color. */
+export const PRIORITIES = /** @type {const} */ (['postpone', 'pending', 'urgent']);
+
+export const DEFAULT_PRIORITY = 'pending';
 
 export const PRIORITY_META = {
-  none: { label: 'No priority', weight: 0, bars: 0 },
-  low: { label: 'Low', weight: 1, bars: 1 },
-  medium: { label: 'Medium', weight: 2, bars: 2 },
-  high: { label: 'High', weight: 3, bars: 3 },
-  urgent: { label: 'Urgent', weight: 4, bars: 4 },
+  postpone: { label: 'Postpone', weight: 1, color: 'green' },
+  pending: { label: 'Pending', weight: 2, color: 'yellow' },
+  urgent: { label: 'Urgent', weight: 3, color: 'red' },
 };
+
+/** Values from the old five-level scale, mapped to the current three. */
+export const LEGACY_PRIORITIES = { none: 'pending', low: 'postpone', medium: 'pending', high: 'urgent' };
+
+/** Maps an old five-level value to the current scale; anything else is returned unchanged. */
+export const mapLegacyPriority = (value) =>
+  typeof value === 'string' && Object.hasOwn(LEGACY_PRIORITIES, value) ? LEGACY_PRIORITIES[value] : value;
+
+/** Any stored priority → one of PRIORITIES (unknown values become the default). */
+export function normalizePriority(value) {
+  const v = mapLegacyPriority(value);
+  return typeof v === 'string' && Object.hasOwn(PRIORITY_META, v) ? v : DEFAULT_PRIORITY;
+}
 
 export const PROJECT_STATUSES = /** @type {const} */ (['active', 'paused', 'completed', 'archived']);
 

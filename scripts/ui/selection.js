@@ -3,15 +3,17 @@
  *
  *  - Mouse: drag on an empty area to draw a selection box; Ctrl/⌘-click toggles one item,
  *    Shift-click selects a range. Escape or a click on an empty area clears it.
- *  - Touch: "Select" in an item's context menu (long press) turns on selection mode, where
- *    taps toggle items until the selection is empty or the user taps "Done".
+ *  - Touch: press and hold (anywhere in the list), then drag to draw the same selection box.
+ *    Holding without dragging opens the context menu instead. Once something is selected with
+ *    a finger, selection mode is on: taps toggle items until the selection is empty or the
+ *    user taps "Done". "Select" in an item's context menu turns it on too.
  *
  * A selection belongs to one `scope` (e.g. "projects" or "tasks:<projectId>"), so selecting
  * in one list never mixes with another. Items are found by their `data-select-id` attribute.
  */
 import { useEffect, useRef } from '../../libs/react.js';
 import { create } from '../../libs/zustand.js';
-import { isTypingTarget } from '../utils/utils.js';
+import { haptic, isTypingTarget } from '../utils/utils.js';
 import { anyLayerOpen } from './layers.js';
 
 export const useSelection = create(() => ({
@@ -90,6 +92,17 @@ export function handleSelectClick(e, scope, id, orderedIds) {
 
 /** Elements a selection box must never start on. */
 const INTERACTIVE = 'a,button,input,textarea,select,label,[contenteditable="true"],[role="button"],[role="link"],[data-select-id],[data-no-marquee]';
+/** With a finger the box may start on an item (lists are full of them), but not on controls. */
+const TOUCH_BLOCKED = 'a,button,input,textarea,select,label,[contenteditable="true"],[role="button"],[data-no-marquee],[data-drag-handle]';
+/** Parts of the screen that handle their own presses. */
+const FOREIGN = '.modal, .popover, .context-menu, .selection-bar, .rich-text, .editor';
+
+/** How long a finger must stay still before a drag selects instead of scrolling (ms). */
+export const TOUCH_HOLD_MS = 400;
+
+/** True while a finger is drawing a selection box. */
+let touchBoxActive = false;
+export const isTouchSelecting = () => touchBoxActive;
 
 /**
  * Draws a selection box when the user drags with the mouse on an empty part of `ref`.
@@ -98,9 +111,11 @@ const INTERACTIVE = 'a,button,input,textarea,select,label,[contenteditable="true
  * @param {{ enabled?: boolean, from?: string }} [opts]  `from`: selector of a larger ancestor
  *   where the drag may also start (e.g. the page margins around a list)
  */
-export function useMarquee(ref, scope, { enabled = true, from } = {}) {
+export function useMarquee(ref, scope, { enabled = true, from, onHold } = {}) {
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
+  const holdRef = useRef(onHold);
+  holdRef.current = onHold;
 
   useEffect(() => {
     if (!enabled) return;
@@ -113,6 +128,8 @@ export function useMarquee(ref, scope, { enabled = true, from } = {}) {
     let raf = 0;
     let lastPointer = null;
     let scrollTimer = 0;
+    /** finger gesture: { id, x, y, armed, timer, onItem } */
+    let touch = null;
 
     const rectOf = () => {
       // page coordinates so the box keeps growing while the page auto-scrolls
@@ -140,7 +157,7 @@ export function useMarquee(ref, scope, { enabled = true, from } = {}) {
         const top = b.top + window.scrollY;
         if (left < r.right && left + b.width > r.left && top < r.bottom && top + b.height > r.top) hit.push(el.dataset.selectId);
       }
-      setSelection(scopeRef.current, [...base, ...hit]);
+      setSelection(scopeRef.current, [...base, ...hit], touch ? { mode: true } : undefined);
     };
     const schedule = () => {
       if (!raf) raf = requestAnimationFrame(paint);
@@ -150,8 +167,10 @@ export function useMarquee(ref, scope, { enabled = true, from } = {}) {
       clearInterval(scrollTimer);
       scrollTimer = window.setInterval(() => {
         if (!lastPointer) return;
-        const edge = 48;
-        const dy = lastPointer.y < edge ? -12 : lastPointer.y > window.innerHeight - edge ? 12 : 0;
+        // fingers get a wider edge: the bottom bar and the thumb cover the last rows
+        const top = touch ? 72 : 48;
+        const bottom = touch ? 120 : 48;
+        const dy = lastPointer.y < top ? -12 : lastPointer.y > window.innerHeight - bottom ? 12 : 0;
         if (dy) {
           window.scrollBy(0, dy);
           schedule();
@@ -159,17 +178,30 @@ export function useMarquee(ref, scope, { enabled = true, from } = {}) {
       }, 16);
     };
 
+    const beginBox = () => {
+      moved = true;
+      box = document.createElement('div');
+      box.className = 'marquee';
+      document.body.appendChild(box);
+      document.documentElement.classList.add('is-marquee');
+      window.getSelection()?.removeAllRanges();
+      autoScroll();
+    };
+    const swallowNextClick = (ms) => {
+      // the click that follows the drag must not clear (or open) what was just selected
+      const swallow = (ev) => {
+        ev.stopPropagation();
+        ev.preventDefault();
+      };
+      window.addEventListener('click', swallow, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), ms);
+    };
+
     const onMove = (e) => {
       lastPointer = { x: e.clientX, y: e.clientY };
       if (!moved) {
         if (Math.hypot(e.clientX + window.scrollX - start.x, e.clientY + window.scrollY - start.y) < 5) return;
-        moved = true;
-        box = document.createElement('div');
-        box.className = 'marquee';
-        document.body.appendChild(box);
-        document.documentElement.classList.add('is-marquee');
-        window.getSelection()?.removeAllRanges();
-        autoScroll();
+        beginBox();
       }
       schedule();
     };
@@ -185,13 +217,7 @@ export function useMarquee(ref, scope, { enabled = true, from } = {}) {
         paint();
         box?.remove();
         document.documentElement.classList.remove('is-marquee');
-        // the click that follows the drag must not clear what was just selected
-        const swallow = (ev) => {
-          ev.stopPropagation();
-          ev.preventDefault();
-        };
-        window.addEventListener('click', swallow, { capture: true, once: true });
-        setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0);
+        swallowNextClick(0);
       } else if (!base.length) {
         // a plain click on an empty area clears the selection
         if (getSelection().scope === scopeRef.current) clearSelection();
@@ -201,13 +227,102 @@ export function useMarquee(ref, scope, { enabled = true, from } = {}) {
       moved = false;
     };
 
+    /* ── Finger: hold still, then drag. Touch events (not pointer events) so the gesture keeps
+       reporting moves after the page would have started to scroll, which is cancelled. ── */
+    const touchOf = (e) => [...e.changedTouches].find((t) => t.identifier === touch?.id);
+    const endTouch = (commit) => {
+      if (!touch) return;
+      clearTimeout(touch.timer);
+      document.removeEventListener('touchmove', onTouchMove);
+      document.removeEventListener('touchend', onTouchEnd);
+      document.removeEventListener('touchcancel', onTouchCancel);
+      clearInterval(scrollTimer);
+      cancelAnimationFrame(raf);
+      raf = 0;
+      if (moved) {
+        if (commit) paint();
+        box?.remove();
+        document.documentElement.classList.remove('is-marquee');
+        swallowNextClick(400);
+      }
+      touchBoxActive = false;
+      touch = null;
+      start = null;
+      box = null;
+      moved = false;
+    };
+    const onTouchMove = (e) => {
+      const t = touchOf(e);
+      if (!t) return;
+      if (!touch.armed) {
+        // moving before the hold: it is a scroll, not a selection
+        if (Math.hypot(t.clientX - touch.x, t.clientY - touch.y) > 10) endTouch(false);
+        return;
+      }
+      // a menu opened by holding still owns the finger now
+      if (anyLayerOpen() && !moved) return endTouch(false);
+      if (e.cancelable) e.preventDefault();
+      lastPointer = { x: t.clientX, y: t.clientY };
+      if (!moved) {
+        if (Math.hypot(t.clientX - touch.x, t.clientY - touch.y) < 8) return;
+        touchBoxActive = true;
+        beginBox();
+      }
+      schedule();
+    };
+    const onTouchEnd = (e) => {
+      const t = touchOf(e);
+      if (!t) return;
+      if (touch.armed && !moved && !touch.onItem && holdRef.current && !anyLayerOpen()) {
+        // held still on an empty area: that area's context menu
+        holdRef.current({ clientX: t.clientX, clientY: t.clientY, pointerType: 'touch' });
+      }
+      endTouch(true);
+    };
+    const onTouchCancel = () => endTouch(false);
+    const onTouchStart = (e) => {
+      if (touch) endTouch(false);
+      if (e.touches.length !== 1) return;
+      const t = e.touches[0];
+      area = ref.current;
+      const zone = area && ((from && area.closest(from)) || area);
+      const target = e.target instanceof Element ? e.target : null;
+      if (!target || !zone?.contains(target)) return;
+      // the wrapper of a sortable row says role="button" (keyboard reordering); it is still the row
+      const control = target.closest(TOUCH_BLOCKED);
+      if (control && !control.matches('[aria-roledescription="sortable"]')) return;
+      if (target.closest(FOREIGN) || isTypingTarget(target) || anyLayerOpen()) return;
+      const s = getSelection();
+      base = s.scope === scopeRef.current && s.mode ? s.ids : [];
+      start = { x: t.clientX + window.scrollX, y: t.clientY + window.scrollY };
+      lastPointer = { x: t.clientX, y: t.clientY };
+      moved = false;
+      touch = {
+        id: t.identifier,
+        x: t.clientX,
+        y: t.clientY,
+        armed: false,
+        onItem: !!target.closest('[data-select-id]'),
+        timer: window.setTimeout(() => {
+          if (!touch) return;
+          touch.armed = true;
+          // items give their own feedback (context menu trigger); empty areas get it here
+          if (!touch.onItem) haptic(8);
+        }, TOUCH_HOLD_MS),
+      };
+      // not passive: once armed, moves must not scroll the page
+      document.addEventListener('touchmove', onTouchMove, { passive: false });
+      document.addEventListener('touchend', onTouchEnd);
+      document.addEventListener('touchcancel', onTouchCancel);
+    };
+
     const onDown = (e) => {
       if (e.pointerType !== 'mouse' || e.button !== 0) return;
       area = ref.current;
       const zone = area && ((from && area.closest(from)) || area);
       if (!zone?.contains(e.target)) return;
       if (e.target.closest(INTERACTIVE) || isTypingTarget(e.target)) return;
-      if (e.target.closest('.modal, .popover, .context-menu, .selection-bar, .rich-text, .editor')) return;
+      if (e.target.closest(FOREIGN)) return;
       // not on the page's scrollbar
       if (e.clientX >= document.documentElement.clientWidth) return;
       const s = getSelection();
@@ -221,9 +336,12 @@ export function useMarquee(ref, scope, { enabled = true, from } = {}) {
     };
 
     document.addEventListener('pointerdown', onDown);
+    document.addEventListener('touchstart', onTouchStart, { passive: true });
     return () => {
       document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('touchstart', onTouchStart);
       end();
+      endTouch(false);
     };
   }, [ref, enabled, from]);
 }

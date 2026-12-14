@@ -21,6 +21,7 @@ import {
 import {
   agendaItemIdFor,
   contentIdFor,
+  DEFAULT_PRIORITY,
   DEFAULT_PROJECT_ICON,
   moveToIndex,
   ORDER_STEP,
@@ -134,7 +135,7 @@ export function createProject(draft) {
       name: draft.name.trim(),
       description: draft.description?.trim() ?? '',
       icon: draft.icon || DEFAULT_PROJECT_ICON,
-      priority: draft.priority ?? 'none',
+      priority: draft.priority ?? DEFAULT_PRIORITY,
       status: draft.status ?? 'active',
       tagIds: draft.tagIds ?? [],
       order,

@@ -13,12 +13,13 @@ import { Popover } from '../../ui/Popover.js';
 import { MenuItem, MenuLabel } from '../../ui/Menu.js';
 import { PriorityIcon } from '../../ui/Priority.js';
 import { TagDot, TagList } from '../../ui/Tags.js';
-import { EmptyState, Kbd, ProgressBar, Segmented } from '../../ui/misc.js';
+import { EmptyState, Kbd, ProgressBar, ProgressRing, Segmented } from '../../ui/misc.js';
 import { openCreateProject } from '../../ui/uiStore.js';
 import { fromTouch, openContextMenu, useContextTrigger } from '../../ui/ContextMenu.js';
 import { useIsCut } from '../../ui/clipboard.js';
 import { SelectionBar } from '../../ui/SelectionBar.js';
-import { CheckCheck, ClipboardPaste } from '../../ui/extraIcons.js';
+import { HScroll } from '../../ui/scrollHints.js';
+import { CheckCheck, ClipboardPaste, LayoutGrid, LayoutList, SquareDashed } from '../../ui/extraIcons.js';
 import {
   clearSelection,
   handleSelectClick,
@@ -44,6 +45,7 @@ import {
 
 const STATUS_FILTERS = ['open', 'completed', 'archived', 'all'];
 const SORTS = ['priority', 'updated', 'created', 'name', 'progress'];
+const VIEWS = ['grid', 'list'];
 
 /** useState that is remembered on this device (localStorage). */
 function usePersisted(key, initial, allowed) {
@@ -74,11 +76,13 @@ export function ProjectsPage() {
   const [q, setQ] = useState('');
   const [status, setStatus] = usePersisted('mq-projects-status', 'open', STATUS_FILTERS);
   const [sort, setSort] = usePersisted('mq-projects-sort', 'priority', SORTS);
+  const [view, setView] = usePersisted('mq-projects-view', 'grid', VIEWS);
   const [tagFilter, setTagFilter] = useState([]);
   const searchRef = useRef(null);
   const gridRef = useRef(null);
   const navigate = useNavigate();
   const selected = useSelectedIds(PROJECTS_SCOPE);
+  const selectingMode = useSelectionMode(PROJECTS_SCOPE);
   const ordered = () => idsIn(gridRef.current);
 
   useHotkeys({
@@ -86,7 +90,7 @@ export function ProjectsPage() {
     '/': () => searchRef.current?.focus(),
   });
 
-  useMarquee(gridRef, PROJECTS_SCOPE, { from: '.shell__main' });
+  useMarquee(gridRef, PROJECTS_SCOPE, { from: '.shell__main', onHold: (at) => openPageMenu(at) });
   useSelectionHotkeys(PROJECTS_SCOPE, {
     all: ordered,
     copy: (ids) => copyProjects(projectsByIds(ids)),
@@ -100,9 +104,14 @@ export function ProjectsPage() {
   const pageMenu = (e) => {
     if (e.target.closest('[data-select-id], input, textarea, button, a, [contenteditable="true"]')) return;
     e.preventDefault();
-    if (fromTouch(e)) return;
-    openContextMenu(e, [
+    if (fromTouch(e)) return; // fingers: useMarquee's onHold
+    openPageMenu(e);
+  };
+  const openPageMenu = (at) => {
+    const touch = at.pointerType === 'touch';
+    openContextMenu(at, [
       { label: t('projects.new'), icon: html`<${Plus} size=${16} />`, hint: 'N', onSelect: openCreateProject },
+      '-',
       { label: t('clipboard.paste'), icon: html`<${ClipboardPaste} size=${16} />`, hint: `${modKey}+V`, onSelect: () => pasteProjects(null) },
       visible.length > 0 && {
         label: t('selection.all'),
@@ -110,7 +119,26 @@ export function ProjectsPage() {
         hint: `${modKey}+A`,
         onSelect: () => setSelection(PROJECTS_SCOPE, ordered()),
       },
-    ]);
+      touch &&
+        visible.length > 0 && {
+          label: t('selection.select'),
+          icon: html`<${SquareDashed} size=${16} />`,
+          onSelect: () => setSelection(PROJECTS_SCOPE, [], { mode: true }),
+        },
+      '-',
+      {
+        label: t('projects.view.grid'),
+        icon: html`<${LayoutGrid} size=${16} />`,
+        checked: view === 'grid',
+        onSelect: () => setView('grid'),
+      },
+      {
+        label: t('projects.view.list'),
+        icon: html`<${LayoutList} size=${16} />`,
+        checked: view === 'list',
+        onSelect: () => setView('list'),
+      },
+    ], { touch });
   };
 
   const visible = useMemo(() => {
@@ -181,7 +209,7 @@ export function ProjectsPage() {
             </button>
           `}
         </div>
-        <div className="filters__controls no-scrollbar">
+        <${HScroll} className="filters__controls" wrapperClassName="filters__scroll">
           <${Segmented}
             layoutId="projects-status"
             value=${status}
@@ -251,16 +279,37 @@ export function ProjectsPage() {
               </div>
             `}
           </${Popover}>
-        </div>
+          <${Segmented}
+            layoutId="projects-view"
+            size="sm"
+            className="segmented--icons"
+            value=${view}
+            onChange=${setView}
+            options=${[
+              { value: 'grid', label: html`<${LayoutGrid} size=${16} />`, title: t('projects.view.grid') },
+              { value: 'list', label: html`<${LayoutList} size=${16} />`, title: t('projects.view.list') },
+            ]}
+          />
+        </${HScroll}>
       </div>
 
       ${!loaded
-        ? html`<div className="project-grid">${[0, 1, 2, 3, 4, 5].map((i) => html`<div key=${i} className="skeleton skeleton--card" />`)}</div>`
+        ? view === 'list'
+          ? html`<div className="project-list">${[0, 1, 2, 3, 4, 5].map((i) => html`<div key=${i} className="skeleton skeleton--row" />`)}</div>`
+          : html`<div className="project-grid">${[0, 1, 2, 3, 4, 5].map((i) => html`<div key=${i} className="skeleton skeleton--card" />`)}</div>`
         : visible.length
           ? html`
-              <${motion.div} layout ref=${gridRef} className="project-grid">
+              <${motion.div}
+                layout
+                key=${view}
+                ref=${gridRef}
+                className=${view === 'list' ? 'project-list' : 'project-grid'}
+                role="list"
+              >
                 <${AnimatePresence} mode="popLayout" initial=${false}>
-                  ${visible.map((p, i) => html`<${ProjectCard} key=${p.id} project=${p} index=${i} ordered=${ordered} />`)}
+                  ${visible.map(
+                    (p, i) => html`<${ProjectCard} key=${p.id} project=${p} index=${i} ordered=${ordered} list=${view === 'list'} />`,
+                  )}
                 </${AnimatePresence}>
               </${motion.div}>
             `
@@ -298,12 +347,13 @@ export function ProjectsPage() {
         onClear=${clearSelection}
         onSelectAll=${() => setSelection(PROJECTS_SCOPE, ordered())}
         allSelected=${selected.length >= visible.length}
+        active=${selectingMode}
       />
     </div>
   `;
 }
 
-function ProjectCard({ project, index, ordered }) {
+function ProjectCard({ project, index, ordered, list = false }) {
   const navigate = useNavigate();
   const stats = useProjectStats().get(project.id);
   const selected = useIsSelected(PROJECTS_SCOPE, project.id);
@@ -315,6 +365,55 @@ function ProjectCard({ project, index, ordered }) {
     navigate(`/projects/${project.id}`);
   };
   const faded = project.status === 'archived' || project.status === 'completed';
+  const priority = html`
+    <span className="project-card__priority" title=${t(`priority.${project.priority}`)}>
+      <${PriorityIcon} priority=${project.priority} size=${list ? 18 : 20} />
+    </span>
+  `;
+  const progressText = stats?.total ? t('projects.tasksDone', { done: stats.done, total: stats.total }) : t('projects.noTasks');
+  const statusText = project.status !== 'active' ? t(`projectStatus.${project.status}`) : '';
+  const common = {
+    ...trigger,
+    'data-select-id': project.id,
+    'aria-selected': selected,
+    layout: true,
+    exit: { opacity: 0, scale: 0.96, transition: { duration: 0.15 } },
+    whileTap: { scale: 0.985 },
+    onClick: open,
+    role: 'listitem',
+    tabIndex: 0,
+    'aria-label': project.name || t('common.untitled'),
+    onKeyDown: (e) => e.key === 'Enter' && e.target === e.currentTarget && open(),
+  };
+  const states = [faded && 'is-faded', selected && 'is-selected', selecting && 'is-selecting', cut && 'is-cut'];
+
+  if (list) {
+    return html`
+      <${motion.div}
+        ...${common}
+        initial=${{ opacity: 0, y: 8 }}
+        animate=${{ opacity: 1, y: 0, transition: { delay: Math.min(index, 12) * 0.02, type: 'spring', stiffness: 420, damping: 34 } }}
+        className=${cx('project-row tap', ...states)}
+      >
+        <span className="project-row__icon">${project.icon}</span>
+        <div className="project-row__main">
+          <div className="project-row__name truncate">${project.name || t('common.untitled')}</div>
+          <div className="project-row__sub truncate">
+            ${project.description || t('projects.noDescription')}
+          </div>
+        </div>
+        <div className="project-row__tags"><${TagList} ids=${project.tagIds} max=${2} /></div>
+        <div className="project-row__progress" title=${progressText}>
+          <${ProgressRing} value=${stats?.progress ?? 0} size=${18} />
+          <span className="tabular">${stats?.total ? `${stats.done}/${stats.total}` : '—'}</span>
+          ${statusText && html`<span className="project-row__status">${statusText}</span>`}
+        </div>
+        ${priority}
+        <${ProjectMenu} project=${project} className="project-card__menu" />
+      </${motion.div}>
+    `;
+  }
+
   return html`
     <${motion.div}
       ...${trigger}
@@ -332,7 +431,8 @@ function ProjectCard({ project, index, ordered }) {
       whileHover=${{ y: -3 }}
       whileTap=${{ scale: 0.985 }}
       onClick=${open}
-      role="link"
+      role="listitem"
+      aria-label=${project.name || t('common.untitled')}
       tabIndex=${0}
       onKeyDown=${(e) => e.key === 'Enter' && e.target === e.currentTarget && open()}
       className=${cx('project-card tap', faded && 'is-faded', selected && 'is-selected', selecting && 'is-selecting', cut && 'is-cut')}
@@ -340,8 +440,7 @@ function ProjectCard({ project, index, ordered }) {
       <div className="project-card__top">
         <${motion.span} className="project-card__icon" whileHover=${{ scale: 1.15, rotate: -8 }}>${project.icon}</${motion.span}>
         <div className="row gap-1">
-          ${project.priority !== 'none' &&
-          html`<span className="project-card__priority" title=${t(`priority.${project.priority}`)}><${PriorityIcon} priority=${project.priority} /></span>`}
+          ${priority}
           <${ProjectMenu} project=${project} className="project-card__menu" />
         </div>
       </div>
@@ -354,10 +453,7 @@ function ProjectCard({ project, index, ordered }) {
       </div>
       <div className="project-card__footer">
         <div className="project-card__progress-label">
-          <span>
-            ${stats?.total ? t('projects.tasksDone', { done: stats.done, total: stats.total }) : t('projects.noTasks')}
-            ${project.status !== 'active' && ` · ${t(`projectStatus.${project.status}`)}`}
-          </span>
+          <span>${progressText}${statusText && ` · ${statusText}`}</span>
           ${stats?.total ? html`<span className="medium tabular project-card__percent">${Math.round(stats.progress * 100)}%</span>` : null}
         </div>
         <${ProgressBar} value=${stats?.progress ?? 0} />

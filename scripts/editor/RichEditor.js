@@ -31,10 +31,12 @@ import { Toolbar } from './Toolbar.js';
 import { MobileToolbar } from './MobileToolbar.js';
 import { MediaImage, MediaYoutube, MEDIA_TYPES, setMediaAttrs } from './Media.js';
 import { ALIGN_OPTIONS, MediaToolbar, SIZE_OPTIONS } from './MediaToolbar.js';
+import { useBlockSelect } from './BlockSelect.js';
 
 /**
  * Rich text editor (Tiptap). Content is ProseMirror JSON.
- * The toolbar sticks to the top on larger screens and sits above the keyboard on phones.
+ * The toolbar sticks to the top. On phones it is the compact editing bar, which moves right
+ * above the keyboard while typing.
  * @param {object} props
  * @param {object|null} props.initialContent  ProseMirror document
  * @param {(doc: object) => void} [props.onChange]
@@ -44,8 +46,20 @@ import { ALIGN_OPTIONS, MediaToolbar, SIZE_OPTIONS } from './MediaToolbar.js';
  * @param {string} [props.className]
  * @param {string} [props.toolbarClassName]   extra class for the sticky toolbar wrapper
  * @param {(editor: any) => void} [props.onReady]
+ * @param {string} [props.selectZone]         selector of a larger area (e.g. the page) where a drag
+ *                                            in the empty space selects blocks; default: the editor
  */
-export function RichEditor({ initialContent, onChange, placeholder, compact, autoFocus, className, toolbarClassName, onReady }) {
+export function RichEditor({
+  initialContent,
+  onChange,
+  placeholder,
+  compact,
+  autoFocus,
+  className,
+  toolbarClassName,
+  onReady,
+  selectZone,
+}) {
   const [dialog, setDialog] = useState(null);
   const requestRef = useRef(() => {});
   requestRef.current = (k) => setDialog(k);
@@ -107,18 +121,6 @@ export function RichEditor({ initialContent, onChange, placeholder, compact, aut
         }
         return false;
       },
-      handleDOMEvents: {
-        // a press below the last line puts the cursor at the end (adding a line when the
-        // document ends with an image, a table or a list)
-        mousedown: (view, event) => {
-          if (event.button !== 0 || event.target !== view.dom || !editorRef.current) return false;
-          const last = view.dom.lastElementChild;
-          if (last && event.clientY <= last.getBoundingClientRect().bottom) return false;
-          event.preventDefault();
-          focusEnd(editorRef.current);
-          return true;
-        },
-      },
       handlePaste: (view, event) => {
         // pasting a lone YouTube URL embeds the video
         const text = event.clipboardData?.getData('text/plain')?.trim();
@@ -135,8 +137,10 @@ export function RichEditor({ initialContent, onChange, placeholder, compact, aut
     onUpdate: ({ editor: e }) => onChangeRef.current?.(e.getJSON()),
   });
 
-  const editorRef = useRef(null);
-  editorRef.current = editor;
+  const wrapperRef = useRef(null);
+  const layerRef = useRef(null);
+  // presses on the empty space: cursor at the end / on the nearest line; drags select blocks
+  useBlockSelect(editor, wrapperRef, layerRef, { zone: selectZone });
 
   useEffect(() => {
     if (editor) onReady?.(editor);
@@ -166,25 +170,23 @@ export function RichEditor({ initialContent, onChange, placeholder, compact, aut
 
   if (!editor) return null;
 
-  /** A press on the editor's empty space (outside the text) puts the cursor at the end. */
-  const onEmptyPress = (e) => {
-    if (e.button !== 0 || !editor.isEditable) return;
-    // portals (toolbars, dialogs) bubble here through React but are not inside the editor
-    if (!e.currentTarget.contains(e.target) || editor.view.dom.contains(e.target)) return;
-    if (e.target.closest('.editor__toolbar, button, a, input, textarea')) return;
-    e.preventDefault();
-    focusEnd(editor);
-  };
-
   return html`
-    <div className=${cx('editor', className)} onMouseDown=${onEmptyPress} onContextMenu=${(e) => editorMenu(e, editor, setDialog)}>
+    <div ref=${wrapperRef} className=${cx('editor', className)} onContextMenu=${(e) => editorMenu(e, editor, setDialog)}>
       ${!isMobile &&
       html`
         <div className=${cx('editor__toolbar', toolbarClassName)}>
           <${Toolbar} editor=${editor} onRequest=${setDialog} />
         </div>
       `}
+      ${isMobile &&
+      !focused &&
+      html`
+        <div className=${cx('editor__toolbar editor__toolbar--mobile', toolbarClassName)}>
+          <${MobileToolbar} editor=${editor} onRequest=${setDialog} inline />
+        </div>
+      `}
       <${EditorContent} editor=${editor} />
+      <div ref=${layerRef} className="block-select" aria-hidden="true" />
       <${MediaToolbar} editor=${editor} />
       ${isMobile &&
       createPortal(
@@ -211,19 +213,6 @@ export function RichEditor({ initialContent, onChange, placeholder, compact, aut
       <${InsertDialog} editor=${editor} kind=${dialog} onClose=${() => setDialog(null)} />
     </div>
   `;
-}
-
-/**
- * Puts the cursor at the end of the document. When the document ends with something that
- * cannot hold text (image, video, table, list…), an empty paragraph is added first.
- */
-function focusEnd(editor) {
-  const last = editor.state.doc.lastChild;
-  const chain = editor.chain();
-  if (last && !(last.type.name === 'paragraph' || last.type.name === 'heading')) {
-    chain.insertContentAt(editor.state.doc.content.size, { type: 'paragraph' });
-  }
-  chain.focus('end').run();
 }
 
 /** Position of the media node drawn by `el`, or -1. */

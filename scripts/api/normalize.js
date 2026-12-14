@@ -1,4 +1,4 @@
-import { DEFAULT_PROJECT_ICON, DEFAULT_SETTINGS, SCHEMA_VERSION } from '../core/index.js';
+import { DEFAULT_PROJECT_ICON, DEFAULT_SETTINGS, normalizePriority, SCHEMA_VERSION } from '../core/index.js';
 
 /**
  * How entities look in the API: plain objects with ISO-8601 dates.
@@ -38,7 +38,7 @@ export function normalize(name, id, d) {
         name: d.name ?? '',
         description: d.description ?? '',
         icon: d.icon || DEFAULT_PROJECT_ICON,
-        priority: d.priority ?? 'none',
+        priority: normalizePriority(d.priority),
         status: d.status ?? 'active',
         tagIds: list(d.tagIds),
         order: num(d.order),

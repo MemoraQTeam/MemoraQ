@@ -30,7 +30,7 @@ import MemoraQ from 'https://memoraqteam.github.io/MemoraQ/scripts/api/memoraq.j
 const mq = await MemoraQ.connect('mq_…');
 
 const today = await mq.agenda.today();
-const project = await mq.projects.create({ name: 'Moving house', icon: '📦', priority: 'high' });
+const project = await mq.projects.create({ name: 'Moving house', icon: '📦', priority: 'urgent' });
 await mq.tasks.create({ title: 'Ask for quotes', projectId: project.id, schedule: '2026-12-10' });
 ```
 
@@ -287,7 +287,7 @@ Audit dates are ISO-8601 and days are `YYYY-MM-DD`.
 
 | Entity | Fields |
 |---|---|
-| Project (`project`) | `id`, `name`, `description`, `icon`, `priority` (`none`, `low`, `medium`, `high`, `urgent`), `status` (`active`, `paused`, `completed`, `archived`), `tagIds`, `order`, `createdAt`, `updatedAt` |
+| Project (`project`) | `id`, `name`, `description`, `icon`, `priority` (`postpone`, `pending`, `urgent`; the old values `none`, `low`, `medium` and `high` are still accepted and mapped), `status` (`active`, `paused`, `completed`, `archived`), `tagIds`, `order`, `createdAt`, `updatedAt` |
 | Task (`task`) | `id`, `title`, `projectId` (`null` = generic), `status` (`todo`, `in_progress`, `done`), `order` (= priority in its list), `tagIds`, `excerpt`, `hasContent`, `completedAt`, `createdAt`, `updatedAt` |
 | Tag (`tag`) | `id`, `name`, `color`, `order` |
 | Agenda item (`agendaItem`) | `id` (`{date}_{taskId}`), `date`, `taskId`, `time`, `endTime`, `order` |

@@ -14,7 +14,7 @@ import { celebrate, confirm, openNewTask, openTask, toast } from '../../ui/uiSto
 import { fromTouch, openContextMenu, useContextTrigger } from '../../ui/ContextMenu.js';
 import { useIsCut } from '../../ui/clipboard.js';
 import { SelectionBar } from '../../ui/SelectionBar.js';
-import { CheckCheck, ClipboardPaste } from '../../ui/extraIcons.js';
+import { CheckCheck, ClipboardPaste, SquareDashed } from '../../ui/extraIcons.js';
 import {
   clearSelection,
   getSelection,
@@ -118,10 +118,11 @@ export function TaskList({ projectId }) {
   const scope = taskScope(projectId);
   const listRef = useRef(null);
   const selected = useSelectedIds(scope);
+  const selectingMode = useSelectionMode(scope);
   const ordered = () => idsIn(listRef.current);
   const visibleCount = pending.length + (showDone ? done.length : 0);
 
-  useMarquee(listRef, scope, { from: '.shell__main' });
+  useMarquee(listRef, scope, { from: '.shell__main', onHold: (at) => openListMenu(at) });
 
   /** last selected task on screen: pasted tasks go right after it */
   const pasteAfter = () => {
@@ -147,8 +148,11 @@ export function TaskList({ projectId }) {
   const listMenu = (e) => {
     if (e.target.closest('[data-select-id], input, textarea, button, [contenteditable="true"]')) return;
     e.preventDefault();
-    if (fromTouch(e)) return;
-    openContextMenu(e, [
+    if (fromTouch(e)) return; // fingers: useMarquee's onHold
+    openListMenu(e);
+  };
+  const openListMenu = (at) =>
+    openContextMenu(at, [
       { label: t('tasks.create'), icon: html`<${Plus} size=${16} />`, hint: 'N', onSelect: () => openNewTask({ projectId }) },
       {
         label: t('clipboard.paste'),
@@ -162,8 +166,13 @@ export function TaskList({ projectId }) {
         hint: `${modKey}+A`,
         onSelect: () => setSelection(scope, ordered()),
       },
-    ]);
-  };
+      at.pointerType === 'touch' &&
+        visibleCount > 0 && {
+          label: t('selection.select'),
+          icon: html`<${SquareDashed} size=${16} />`,
+          onSelect: () => setSelection(scope, [], { mode: true }),
+        },
+    ], { touch: at.pointerType === 'touch' });
 
   const checkAllDone = () => {
     const left = getData().tasks.filter((task) => task.projectId === projectId && task.status !== 'done').length;
@@ -219,7 +228,7 @@ export function TaskList({ projectId }) {
             task=${task}
             scope=${scope}
             ordered=${ordered}
-            longPress=${false}
+            longPress
             index=${i}
             draggable
             dates=${schedule.get(task.id)}
@@ -335,6 +344,7 @@ export function TaskList({ projectId }) {
         onClear=${clearSelection}
         onSelectAll=${() => setSelection(scope, ordered())}
         allSelected=${selected.length >= visibleCount}
+        active=${selectingMode}
       />
     </div>
   `;

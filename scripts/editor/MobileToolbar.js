@@ -1,6 +1,6 @@
 /**
- * Editing bar for phones. It sits right on top of the on-screen keyboard (or above the bottom
- * navigation while the keyboard is hidden) and has two expandable panels:
+ * Editing bar for phones. While typing it sits right on top of the on-screen keyboard; the rest
+ * of the time it sticks to the top of the editor (`inline`). It has two expandable panels:
  *
  *   Aa  format: block style, text marks, alignment, lists and indentation
  *   +   insert: image, video, link, table, quote, code, divider, checklist
@@ -9,6 +9,7 @@
  * Every button keeps the focus (and the keyboard) in the editor.
  */
 import { html, useEffect, useState } from '../../libs/react.js';
+import { HScroll } from '../ui/scrollHints.js';
 import { AnimatePresence, motion } from '../../libs/motion.js';
 import {
   AlignCenter,
@@ -79,8 +80,10 @@ function Tile({ onClick, label, icon }) {
  * @param {object} props
  * @param {any} props.editor
  * @param {(kind: 'link'|'image'|'youtube') => void} props.onRequest
+ * @param {boolean} [props.inline]  in the page above the text (panels open below the bar and
+ *                                  there is no "done" button)
  */
-export function MobileToolbar({ editor, onRequest }) {
+export function MobileToolbar({ editor, onRequest, inline = false }) {
   const s = useToolbarState(editor);
   const [panel, setPanel] = useState(null);
   const c = () => editor.chain().focus();
@@ -113,7 +116,7 @@ export function MobileToolbar({ editor, onRequest }) {
   ];
 
   return html`
-    <div className="mtb" onMouseDown=${keep}>
+    <div className=${cx('mtb', inline && 'mtb--inline')} onMouseDown=${keep}>
       <${AnimatePresence} initial=${false}>
         ${panel &&
         html`
@@ -204,7 +207,7 @@ export function MobileToolbar({ editor, onRequest }) {
       </${AnimatePresence}>
 
       <div className="mtb__bar">
-        <div className="mtb__scroll no-scrollbar">
+        <${HScroll} className="mtb__scroll" wrapperClassName="mtb__scroller">
           <${Btn} label=${t('editor.mobile.format')} active=${panel === 'format'} onClick=${() => toggle('format')} className="mtb__btn--panel">
             <${Type} size=${ICON} />
           </${Btn}>
@@ -225,12 +228,15 @@ export function MobileToolbar({ editor, onRequest }) {
           <span className="mtb__sep" />
           <${Btn} label=${t('editor.undo')} disabled=${!s.canUndo} onClick=${() => c().undo().run()}><${Undo2} size=${ICON} /></${Btn}>
           <${Btn} label=${t('editor.redo')} disabled=${!s.canRedo} onClick=${() => c().redo().run()}><${Redo2} size=${ICON} /></${Btn}>
-        </div>
-        <div className="mtb__end">
-          <${Btn} label=${t('editor.mobile.done')} onClick=${() => editor.commands.blur()} className="mtb__btn--done">
-            <${ChevronDown} size=${ICON} />
-          </${Btn}>
-        </div>
+        </${HScroll}>
+        ${!inline &&
+        html`
+          <div className="mtb__end">
+            <${Btn} label=${t('editor.mobile.done')} onClick=${() => editor.commands.blur()} className="mtb__btn--done">
+              <${ChevronDown} size=${ICON} />
+            </${Btn}>
+          </div>
+        `}
       </div>
     </div>
   `;
