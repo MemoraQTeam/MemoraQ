@@ -6,6 +6,7 @@ import { PROJECT_STATUSES, parseDocJson } from '../../core/index.js';
 import { useProject, useProjectStats } from '../../data/hooks.js';
 import { useData } from '../../data/store.js';
 import { loadContent, saveContent, updateProject } from '../../data/repo.js';
+import { isOfflineUnavailable, useSync } from '../../data/sync.js';
 import { useHotkeys } from '../../hooks/useHotkeys.js';
 import { timeAgo } from '../../utils/dates.js';
 import { reportError } from '../../utils/errors.js';
@@ -19,6 +20,7 @@ import { PrioritySelect } from '../../ui/Priority.js';
 import { TagPicker } from '../../ui/Tags.js';
 import { AutoTextarea, EmptyState, ProgressRing, Segmented } from '../../ui/misc.js';
 import { Button } from '../../ui/Button.js';
+import { CloudOff } from '../../ui/extraIcons.js';
 import { TaskList } from '../tasks/TaskList.js';
 import { ProjectMenu } from './ProjectMenu.js';
 
@@ -261,13 +263,19 @@ function Header({ project }) {
   `;
 }
 
-/** The project page: loads the content once, autosaves after a pause and when leaving. */
+/**
+ * The project page: loads the content once, autosaves after a pause and when leaving.
+ * When the page can't be loaded (e.g. offline and not on this device) no editor is shown:
+ * an empty one would replace the real page when saved.
+ */
 function ProjectContent({ projectId }) {
-  const [initial, setInitial] = useState(null);
+  const [initial, setInitial] = useState(null); // null (loading) | { doc } | { failed: 'offline' | 'error' }
+  const [attempt, setAttempt] = useState(0);
   const [saveState, setSaveState] = useState('idle'); // idle | pending | saved
   const pending = useRef(null);
   const timer = useRef(0);
   const flushRef = useRef(() => {});
+  const online = useSync((s) => s.online);
 
   useEffect(() => {
     let alive = true;
@@ -275,13 +283,19 @@ function ProjectContent({ projectId }) {
     loadContent('project', projectId)
       .then((c) => alive && setInitial({ doc: c ? parseDocJson(c.json) : null }))
       .catch((e) => {
-        reportError(e, t('errors.loadPage'));
-        if (alive) setInitial({ doc: null });
+        if (!isOfflineUnavailable(e)) reportError(e, t('errors.loadPage'));
+        if (alive) setInitial({ failed: isOfflineUnavailable(e) ? 'offline' : 'error' });
       });
     return () => {
       alive = false;
     };
-  }, [projectId]);
+  }, [projectId, attempt]);
+
+  // the connection came back: try again
+  const failed = initial?.failed;
+  useEffect(() => {
+    if (online && failed) setAttempt((a) => a + 1);
+  }, [online, failed]);
 
   useEffect(() => {
     const flush = () => {
@@ -310,6 +324,18 @@ function ProjectContent({ projectId }) {
         <div className="skeleton skeleton--line" style=${{ width: '75%' }} />
         <div className="skeleton skeleton--line" style=${{ width: '83%' }} />
       </div>
+    `;
+  }
+
+  if (initial.failed) {
+    const offline = initial.failed === 'offline';
+    return html`
+      <${EmptyState}
+        icon=${html`<${CloudOff} size=${26} />`}
+        title=${offline ? t('offline.pageUnavailable.title') : t('errors.loadPage')}
+        description=${offline ? t('offline.pageUnavailable.body') : t('offline.retryHint')}
+        action=${html`<${Button} variant="secondary" onClick=${() => setAttempt((a) => a + 1)}>${t('offline.retry')}</${Button}>`}
+      />
     `;
   }
 

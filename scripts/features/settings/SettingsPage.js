@@ -79,7 +79,13 @@ export function SettingsPage() {
       <${Section} id="account" title=${t('settings.account.title')}>
         <div className="account">
           ${user?.photoURL
-            ? html`<img src=${user.photoURL} alt="" className="avatar" referrerPolicy="no-referrer" />`
+            ? html`<img
+                src=${user.photoURL}
+                alt=""
+                className="avatar"
+                referrerPolicy="no-referrer"
+                onError=${(e) => (e.currentTarget.style.visibility = 'hidden')}
+              />`
             : html`<div className="avatar avatar--initial">${(user?.displayName ?? user?.email ?? '?').charAt(0).toUpperCase()}</div>`}
           <div className="grow">
             <div className="medium truncate">${user?.displayName ?? t('settings.account.user')}</div>

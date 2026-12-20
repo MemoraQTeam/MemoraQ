@@ -269,7 +269,7 @@ function KeyDialog({ open, editing, onClose, onCreated }) {
         onCreated(await createApiKey({ name, perms, expiresAt: expiresAtFor(expiry) }));
       }
     } catch (err) {
-      reportError(err, editing ? t('errors.saveKey') : t('errors.createKey'));
+      reportError(err, err?.code === 'offline-required' ? err.message : editing ? t('errors.saveKey') : t('errors.createKey'));
     } finally {
       setBusy(false);
     }

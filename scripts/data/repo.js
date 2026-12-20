@@ -1,14 +1,14 @@
 /**
- * App write layer. Writes straight to Firestore (offline cache and latency
- * compensation: the UI updates instantly). Business rules (order, cascades,
- * derived fields) match the ones the API applies.
+ * App write layer. Writes straight to Firestore, which applies every change to its local
+ * copy first (the UI updates instantly, also offline) and sends it when it can. Nothing
+ * here waits for the server: sync.js follows the pending writes. Business rules (order,
+ * cascades, derived fields) match the ones the API applies.
  */
 import {
   arrayRemove,
   collection,
   deleteDoc,
   doc,
-  getDoc,
   getDocs,
   query,
   serverTimestamp,
@@ -33,8 +33,10 @@ import {
 } from '../core/index.js';
 import { t } from '../i18n/index.js';
 import { randomAlphanumeric } from '../utils/utils.js';
-import { fire } from '../utils/errors.js';
+import { fire, reportError } from '../utils/errors.js';
+import { toast } from '../ui/uiStore.js';
 import { auth, db } from './firebase.js';
+import { isOfflineUnavailable, isOnline, readDoc, readDocs, track } from './sync.js';
 import { getData } from './store.js';
 import { toContentDoc } from './converters.js';
 
@@ -51,13 +53,22 @@ const newId = (name) => doc(col(name)).id;
 const created = () => ({ createdAt: serverTimestamp(), updatedAt: serverTimestamp(), schemaVersion: SCHEMA_VERSION });
 const touched = () => ({ updatedAt: serverTimestamp() });
 
-/** Runs write operations in batches of 450 (Firestore allows 500 per batch). */
-async function commit(ops) {
+/**
+ * Applies write operations in batches of 450 (Firestore allows 500 per batch). Resolves as
+ * soon as the change is in the local copy; the server's answer is followed by sync.js and
+ * a rejection is reported with `message`.
+ */
+async function commit(ops, message) {
   for (let i = 0; i < ops.length; i += 450) {
     const b = writeBatch(db);
     ops.slice(i, i + 450).forEach((op) => op(b));
-    await b.commit();
+    track(b.commit(), message);
   }
+}
+
+/** Fire-and-forget commit. */
+function send(ops, message) {
+  commit(ops, message).catch((e) => reportError(e, message));
 }
 
 /** Turns epoch-ms back into Timestamps to restore a record (undo). */
@@ -81,9 +92,98 @@ function chunk(arr, size) {
 
 /* ───────────── Content (pages) ───────────── */
 
+/* Which pages exist on the server, as of the last time this device copied them (so a page
+   that is not on the device can be told apart from one that has no content yet). */
+const OFFLINE_INDEX_KEY = 'mq-offline-pages';
+const LOCAL_LIMIT = 300;
+
+function readOfflineIndex() {
+  try {
+    const all = JSON.parse(localStorage.getItem(OFFLINE_INDEX_KEY) ?? '{}');
+    return all[uid()] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function writeOfflineIndex(patch) {
+  try {
+    const all = JSON.parse(localStorage.getItem(OFFLINE_INDEX_KEY) ?? '{}');
+    const current = all[uid()] ?? { at: 0, ids: [], local: [] };
+    all[uid()] = { ...current, ...patch };
+    localStorage.setItem(OFFLINE_INDEX_KEY, JSON.stringify(all));
+  } catch {
+    /* storage unavailable or full */
+  }
+}
+
+/** Remembers that this device created `ownerId`: its page can only be on this device. */
+function rememberCreatedHere(ownerId) {
+  const local = readOfflineIndex()?.local ?? [];
+  writeOfflineIndex({ local: [...local.filter((x) => x !== ownerId), ownerId].slice(-LOCAL_LIMIT) });
+}
+
+/** True when a page that is not on this device is known to be empty. */
+function knownEmpty(ownerType, ownerId) {
+  if (ownerType === 'task') return !getData().tasks.find((x) => x.id === ownerId)?.hasContent;
+  const index = readOfflineIndex();
+  if (!index) return false;
+  if (index.local?.includes(ownerId)) return true;
+  const project = getData().projects.find((p) => p.id === ownerId);
+  return !!project && project.createdAt <= index.at && !index.ids.includes(contentIdFor(ownerType, ownerId));
+}
+
+/**
+ * Loads a page. Offline it comes from this device's copy; throws OfflineUnavailableError
+ * when the page has content that never reached this device (never show it as empty: saving
+ * would replace the real one).
+ */
 export async function loadContent(ownerType, ownerId) {
-  const snap = await getDoc(ref('content', contentIdFor(ownerType, ownerId)));
-  return toContentDoc(snap);
+  try {
+    return toContentDoc(await readDoc(ref('content', contentIdFor(ownerType, ownerId))));
+  } catch (e) {
+    if (isOfflineUnavailable(e) && knownEmpty(ownerType, ownerId)) return null;
+    throw e;
+  }
+}
+
+/** For copies: a page that is not on this device is left out (with a notice) instead of failing. */
+async function loadContentOrSkip(ownerType, ownerId) {
+  try {
+    return await loadContent(ownerType, ownerId);
+  } catch (e) {
+    if (!isOfflineUnavailable(e)) throw e;
+    toast(t('offline.pageNotCopied'));
+    return null;
+  }
+}
+
+let lastCopy = 0;
+let copying = null;
+
+/**
+ * Copies every page to this device so they open without a connection: all of them the first
+ * time, then only the ones changed since the last copy. Runs at most every 10 minutes.
+ */
+export function copyPagesForOffline({ force = false } = {}) {
+  if (!auth.currentUser || !isOnline() || copying) return copying;
+  if (!force && Date.now() - lastCopy < 10 * 60_000) return null;
+  copying = (async () => {
+    // a margin for clocks that are a little off
+    const startedAt = Date.now() - 5 * 60_000;
+    const index = readOfflineIndex();
+    const q = index?.at ? query(col('content'), where('updatedAt', '>', Timestamp.fromMillis(index.at))) : col('content');
+    const snap = await getDocs(q);
+    const ids = new Set(index?.ids ?? []);
+    snap.docs.forEach((d) => ids.add(d.id));
+    writeOfflineIndex({ at: startedAt, ids: [...ids] });
+    lastCopy = Date.now();
+  })()
+    .catch((e) => console.warn('Offline copy of the pages failed', e))
+    .finally(() => {
+      copying = null;
+    });
+  return copying;
 }
 
 function contentOps(ownerType, ownerId, docJson) {
@@ -110,7 +210,7 @@ function contentOps(ownerType, ownerId, docJson) {
 }
 
 export function saveContent(ownerType, ownerId, docJson) {
-  return commit(contentOps(ownerType, ownerId, docJson));
+  return commit(contentOps(ownerType, ownerId, docJson), t('errors.savePage'));
 }
 
 /* ───────────── Projects ───────────── */
@@ -129,7 +229,8 @@ export function saveContent(ownerType, ownerId, docJson) {
 export function createProject(draft) {
   const id = newId('projects');
   const order = orderForPosition(sortByOrder(getData().projects), 'top');
-  fire(
+  rememberCreatedHere(id);
+  track(
     setDoc(ref('projects', id), {
       id,
       name: draft.name.trim(),
@@ -147,7 +248,7 @@ export function createProject(draft) {
 }
 
 export function updateProject(id, patch) {
-  fire(updateDoc(ref('projects', id), { ...patch, ...touched() }), t('errors.saveProject'));
+  track(updateDoc(ref('projects', id), { ...patch, ...touched() }), t('errors.saveProject'));
 }
 
 /** Deletes the project with its tasks, pages and agenda items. Returns an undo function. */
@@ -158,28 +259,35 @@ export async function deleteProject(id) {
   const taskIds = projectTasks.map((x) => x.id);
 
   const agendaSnaps = await Promise.all(
-    chunk(taskIds, 30).map((ids) => getDocs(query(col('agenda'), where('taskId', 'in', ids)))),
+    chunk(taskIds, 30).map((ids) => readDocs(query(col('agenda'), where('taskId', 'in', ids)))),
   );
   const agendaDocs = agendaSnaps.flatMap((s) => s.docs);
   const contentIds = [contentIdFor('project', id), ...projectTasks.map((x) => contentIdFor('task', x.id))];
-  const contentSnaps = (await Promise.all(contentIds.map((cid) => getDoc(ref('content', cid))))).filter((s) =>
-    s.exists(),
+  // pages not on this device (offline) are deleted too, they just can't be restored by undo
+  const contentSnaps = (await Promise.all(contentIds.map((cid) => readDoc(ref('content', cid)).catch(() => null)))).filter(
+    (s) => s?.exists(),
   );
 
-  await commit([
-    (b) => b.delete(ref('projects', id)),
-    ...projectTasks.map((x) => (b) => b.delete(ref('tasks', x.id))),
-    ...agendaDocs.map((d) => (b) => b.delete(d.ref)),
-    ...contentSnaps.map((s) => (b) => b.delete(s.ref)),
-  ]);
+  await commit(
+    [
+      (b) => b.delete(ref('projects', id)),
+      ...projectTasks.map((x) => (b) => b.delete(ref('tasks', x.id))),
+      ...agendaDocs.map((d) => (b) => b.delete(d.ref)),
+      ...contentIds.map((cid) => (b) => b.delete(ref('content', cid))),
+    ],
+    t('errors.delete'),
+  );
 
   return async () => {
-    await commit([
-      ...(project ? [(b) => b.set(ref('projects', id), restorable(project))] : []),
-      ...projectTasks.map((x) => (b) => b.set(ref('tasks', x.id), restorable(x))),
-      ...agendaDocs.map((d) => (b) => b.set(d.ref, d.data())),
-      ...contentSnaps.map((s) => (b) => b.set(s.ref, s.data())),
-    ]);
+    await commit(
+      [
+        ...(project ? [(b) => b.set(ref('projects', id), restorable(project))] : []),
+        ...projectTasks.map((x) => (b) => b.set(ref('tasks', x.id), restorable(x))),
+        ...agendaDocs.map((d) => (b) => b.set(d.ref, d.data())),
+        ...contentSnaps.map((s) => (b) => b.set(s.ref, s.data())),
+      ],
+      t('errors.restore'),
+    );
   };
 }
 
@@ -188,7 +296,7 @@ export function duplicateProject(project) {
   const tasks = taskSiblings(project.id);
   fire(
     (async () => {
-      const content = await loadContent('project', project.id);
+      const content = await loadContentOrSkip('project', project.id);
       const ops = tasks.map((x) => {
         const tid = newId('tasks');
         return (b) =>
@@ -212,8 +320,9 @@ export function duplicateProject(project) {
           }),
         );
       }
-      await commit(ops);
+      await commit(ops, t('errors.createProject'));
     })(),
+    t('errors.createProject'),
   );
   return id;
 }
@@ -255,7 +364,7 @@ export function createTask(draft) {
   ];
   if (draft.description) ops.push(...contentOps('task', id, draft.description));
   for (const date of draft.dates ?? []) ops.push(...scheduleOps(id, date, { time: draft.time }));
-  fire(commit(ops), t('errors.createTask'));
+  send(ops, t('errors.createTask'));
   return id;
 }
 
@@ -273,7 +382,7 @@ function taskPatchData(task, patch) {
 
 /** @param {{ title?: string, status?: string, tagIds?: string[], projectId?: string|null }} patch */
 export function updateTask(task, patch) {
-  fire(updateDoc(ref('tasks', task.id), taskPatchData(task, patch)), t('errors.saveTask'));
+  track(updateDoc(ref('tasks', task.id), taskPatchData(task, patch)), t('errors.saveTask'));
 }
 
 export function setTaskStatus(task, status) {
@@ -286,30 +395,37 @@ export function saveTaskFull(task, patch, description, dates) {
   if (description) ops.push(...contentOps('task', task.id, description));
   for (const d of dates.add) ops.push(...scheduleOps(task.id, d));
   for (const d of dates.remove) ops.push((b) => b.delete(ref('agenda', agendaItemIdFor(d, task.id))));
-  return commit(ops);
+  return commit(ops, t('errors.saveTask'));
 }
 
 export function moveTaskToIndex(task, toIndex, list) {
   const updates = moveToIndex(list, task.id, toIndex);
-  fire(commit(updates.map((u) => (b) => b.update(ref('tasks', u.id), { order: u.order, ...touched() }))));
+  send(updates.map((u) => (b) => b.update(ref('tasks', u.id), { order: u.order, ...touched() })));
 }
 
 /** Deletes a task with its description and agenda items. Returns an undo function. */
 export async function deleteTask(id) {
   const task = getData().tasks.find((x) => x.id === id);
-  const agenda = await getDocs(query(col('agenda'), where('taskId', '==', id)));
-  const content = await getDoc(ref('content', contentIdFor('task', id)));
-  await commit([
-    (b) => b.delete(ref('tasks', id)),
-    ...agenda.docs.map((d) => (b) => b.delete(d.ref)),
-    ...(content.exists() ? [(b) => b.delete(content.ref)] : []),
-  ]);
+  const agenda = await readDocs(query(col('agenda'), where('taskId', '==', id)));
+  const contentRef = ref('content', contentIdFor('task', id));
+  const content = task?.hasContent ? await readDoc(contentRef).catch(() => null) : null;
+  await commit(
+    [
+      (b) => b.delete(ref('tasks', id)),
+      ...agenda.docs.map((d) => (b) => b.delete(d.ref)),
+      ...(task?.hasContent ? [(b) => b.delete(contentRef)] : []),
+    ],
+    t('errors.delete'),
+  );
   return async () => {
-    await commit([
-      ...(task ? [(b) => b.set(ref('tasks', id), restorable(task))] : []),
-      ...agenda.docs.map((d) => (b) => b.set(d.ref, d.data())),
-      ...(content.exists() ? [(b) => b.set(content.ref, content.data())] : []),
-    ]);
+    await commit(
+      [
+        ...(task ? [(b) => b.set(ref('tasks', id), restorable(task))] : []),
+        ...agenda.docs.map((d) => (b) => b.set(d.ref, d.data())),
+        ...(content?.exists() ? [(b) => b.set(contentRef, content.data())] : []),
+      ],
+      t('errors.restore'),
+    );
   };
 }
 
@@ -345,7 +461,7 @@ export function copyTasks(tasks, projectId, { afterId } = {}) {
   const ids = sorted.map(() => newId('tasks'));
   fire(
     (async () => {
-      const contents = await Promise.all(sorted.map((x) => (x.hasContent ? loadContent('task', x.id) : null)));
+      const contents = await Promise.all(sorted.map((x) => (x.hasContent ? loadContentOrSkip('task', x.id) : null)));
       const ops = sorted.flatMap((x, i) => {
         const id = ids[i];
         const list = [
@@ -355,6 +471,8 @@ export function copyTasks(tasks, projectId, { afterId } = {}) {
               id,
               projectId,
               order: orders[i],
+              // its page did not reach this device (offline): copied without it
+              ...(contents[i] ? {} : { hasContent: false, excerpt: '' }),
               ...created(),
             }),
         ];
@@ -375,7 +493,7 @@ export function copyTasks(tasks, projectId, { afterId } = {}) {
         }
         return list;
       });
-      await commit(ops);
+      await commit(ops, t('errors.createTask'));
     })(),
     t('errors.createTask'),
   );
@@ -389,22 +507,20 @@ export function copyTasks(tasks, projectId, { afterId } = {}) {
 export function createTasks(titles, projectId, { afterId } = {}) {
   const orders = blockOrders(taskSiblings(projectId), titles.length, afterId);
   const ids = titles.map(() => newId('tasks'));
-  fire(
-    commit(
-      titles.map((title, i) => (b) =>
-        b.set(ref('tasks', ids[i]), {
-          id: ids[i],
-          title: title.trim(),
-          excerpt: '',
-          projectId,
-          status: 'todo',
-          order: orders[i],
-          tagIds: [],
-          completedAt: null,
-          hasContent: false,
-          ...created(),
-        }),
-      ),
+  send(
+    titles.map((title, i) => (b) =>
+      b.set(ref('tasks', ids[i]), {
+        id: ids[i],
+        title: title.trim(),
+        excerpt: '',
+        projectId,
+        status: 'todo',
+        order: orders[i],
+        tagIds: [],
+        completedAt: null,
+        hasContent: false,
+        ...created(),
+      }),
     ),
     t('errors.createTask'),
   );
@@ -421,20 +537,23 @@ export function moveTasks(tasks, projectId, { afterId } = {}) {
   const siblings = taskSiblings(projectId).filter((x) => !movingIds.has(x.id));
   const orders = blockOrders(siblings, sorted.length, afterId);
   const before = sorted.map((x) => ({ id: x.id, projectId: x.projectId, order: x.order }));
-  fire(
-    commit(sorted.map((x, i) => (b) => b.update(ref('tasks', x.id), { projectId, order: orders[i], ...touched() }))),
+  send(
+    sorted.map((x, i) => (b) => b.update(ref('tasks', x.id), { projectId, order: orders[i], ...touched() })),
     t('errors.move'),
   );
   return () =>
-    fire(
-      commit(before.map((x) => (b) => b.update(ref('tasks', x.id), { projectId: x.projectId, order: x.order, ...touched() }))),
+    send(
+      before.map((x) => (b) => b.update(ref('tasks', x.id), { projectId: x.projectId, order: x.order, ...touched() })),
       t('errors.move'),
     );
 }
 
 /** Sets the status of several tasks at once. */
 export function setTasksStatus(tasks, status) {
-  fire(commit(tasks.map((x) => (b) => b.update(ref('tasks', x.id), taskPatchData(x, { status })))), t('errors.saveTask'));
+  send(
+    tasks.map((x) => (b) => b.update(ref('tasks', x.id), taskPatchData(x, { status }))),
+    t('errors.saveTask'),
+  );
 }
 
 /* ───────────── Tags ───────────── */
@@ -442,12 +561,12 @@ export function setTasksStatus(tasks, status) {
 export function createTag(name, color = 'gray') {
   const id = newId('tags');
   const order = orderForPosition(sortByOrder(getData().tags), 'bottom');
-  fire(setDoc(ref('tags', id), { id, name: name.trim(), color, order, ...created() }), t('errors.createTag'));
+  track(setDoc(ref('tags', id), { id, name: name.trim(), color, order, ...created() }), t('errors.createTag'));
   return id;
 }
 
 export function updateTag(id, patch) {
-  fire(updateDoc(ref('tags', id), { ...patch, ...touched() }));
+  track(updateDoc(ref('tags', id), { ...patch, ...touched() }));
 }
 
 /** Deletes the tag and removes it from every project and task. */
@@ -462,7 +581,7 @@ export function deleteTag(id) {
       .filter((x) => x.tagIds.includes(id))
       .map((x) => (b) => b.update(ref('tasks', x.id), { tagIds: arrayRemove(id), ...touched() })),
   ];
-  fire(commit(ops), t('errors.deleteTag'));
+  send(ops, t('errors.deleteTag'));
 }
 
 /* ───────────── Agenda ───────────── */
@@ -487,7 +606,10 @@ function scheduleOps(taskId, date, opts = {}) {
 }
 
 export function scheduleTasks(taskIds, date) {
-  fire(commit(taskIds.flatMap((id) => scheduleOps(id, date))), t('errors.schedule'));
+  send(
+    taskIds.flatMap((id) => scheduleOps(id, date)),
+    t('errors.schedule'),
+  );
 }
 
 /** Creates a standalone task (no project) straight on a day. */
@@ -497,25 +619,25 @@ export function addGenericTaskToDay(date, title, time) {
 
 /** Removes an item from the agenda. Returns an undo function. */
 export async function unschedule(item) {
-  await deleteDoc(ref('agenda', item.id));
+  await commit([(b) => b.delete(ref('agenda', item.id))], t('errors.remove'));
   return async () => {
-    await setDoc(ref('agenda', item.id), restorable(item));
+    await commit([(b) => b.set(ref('agenda', item.id), restorable(item))], t('errors.restore'));
   };
 }
 
 export function moveAgendaItem(item, date) {
   if (date === item.date) return;
   const ops = [(b) => b.delete(ref('agenda', item.id)), ...scheduleOps(item.taskId, date, { time: item.time })];
-  fire(commit(ops), t('errors.move'));
+  send(ops, t('errors.move'));
 }
 
 export function updateAgendaItem(item, patch) {
-  fire(updateDoc(ref('agenda', item.id), { ...patch, ...touched() }));
+  track(updateDoc(ref('agenda', item.id), { ...patch, ...touched() }));
 }
 
 export function moveAgendaItemToIndex(item, toIndex, list) {
   const updates = moveToIndex(list, item.id, toIndex);
-  fire(commit(updates.map((u) => (b) => b.update(ref('agenda', u.id), { order: u.order, ...touched() }))));
+  send(updates.map((u) => (b) => b.update(ref('agenda', u.id), { order: u.order, ...touched() })));
 }
 
 /* ───────────── Settings ───────────── */
@@ -529,7 +651,7 @@ export function updateSettings(patch) {
       /* storage unavailable */
     }
   }
-  fire(setDoc(doc(db, paths.user(uid())), { settings: { ...current, ...patch }, ...touched() }, { merge: true }));
+  track(setDoc(doc(db, paths.user(uid())), { settings: { ...current, ...patch }, ...touched() }, { merge: true }));
 }
 
 /** Saves the profile on first sign-in and the device time zone if the account has none. */
@@ -540,16 +662,23 @@ export function ensureUserProfile() {
   fire(
     (async () => {
       const r = doc(db, paths.user(u.uid));
-      const snap = await getDoc(r);
+      const snap = await readDoc(r).catch((e) => {
+        if (isOfflineUnavailable(e)) return null;
+        throw e;
+      });
+      // first start offline with nothing on the device: try again next time
+      if (!snap) return;
       const settings = snap.exists() ? snap.data().settings : undefined;
-      await setDoc(
-        r,
-        {
-          profile: { displayName: u.displayName ?? null, email: u.email ?? null, photoURL: u.photoURL ?? null },
-          ...(settings?.timezone ? {} : { settings: { ...getData().settings, ...(settings ?? {}), timezone: tz } }),
-          ...touched(),
-        },
-        { merge: true },
+      track(
+        setDoc(
+          r,
+          {
+            profile: { displayName: u.displayName ?? null, email: u.email ?? null, photoURL: u.photoURL ?? null },
+            ...(settings?.timezone ? {} : { settings: { ...getData().settings, ...(settings ?? {}), timezone: tz } }),
+            ...touched(),
+          },
+          { merge: true },
+        ),
       );
     })(),
   );
@@ -559,6 +688,8 @@ export function ensureUserProfile() {
 
 /** Creates an API key and returns its secret (`mq_…`), which is also the document id. */
 export async function createApiKey({ name, perms, expiresAt }) {
+  // the key only works once the server has it
+  if (!isOnline()) throw Object.assign(new Error(t('offline.needsConnection')), { code: 'offline-required' });
   const secret = `mq_${randomAlphanumeric(40)}`;
   await setDoc(doc(db, paths.apiKey(secret)), {
     uid: uid(),
@@ -580,18 +711,18 @@ export function updateApiKey(id, patch) {
   if (patch.active !== undefined) data.active = patch.active;
   if (patch.perms !== undefined) data.perms = patch.perms;
   if (patch.expiresAt !== undefined) data.expiresAt = patch.expiresAt ? Timestamp.fromMillis(patch.expiresAt) : null;
-  fire(updateDoc(doc(db, paths.apiKey(id)), data));
+  track(updateDoc(doc(db, paths.apiKey(id)), data));
 }
 
 export function deleteApiKey(id) {
-  fire(deleteDoc(doc(db, paths.apiKey(id))));
+  track(deleteDoc(doc(db, paths.apiKey(id))));
 }
 
 /* ───────────── Export ───────────── */
 
 export async function exportAll() {
   const { projects, tasks, tags, settings } = getData();
-  const [content, agenda] = await Promise.all([getDocs(col('content')), getDocs(col('agenda'))]);
+  const [content, agenda] = await Promise.all([readDocs(col('content')), readDocs(col('agenda'))]);
   return {
     format: 'memoraq-export',
     version: SCHEMA_VERSION,

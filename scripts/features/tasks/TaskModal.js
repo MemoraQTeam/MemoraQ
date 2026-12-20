@@ -5,6 +5,8 @@ import { ArrowUpRight, CalendarPlus, ChevronDown, Inbox, Trash2, X } from '../..
 import { TASK_STATUSES, isDocEmpty, parseDocJson } from '../../core/index.js';
 import { useProjects, useProjectsMap, useScheduleByTask, useTask } from '../../data/hooks.js';
 import { createTask, deleteTask, loadContent, saveTaskFull } from '../../data/repo.js';
+import { isOfflineUnavailable, useSync } from '../../data/sync.js';
+import { CloudOff } from '../../ui/extraIcons.js';
 import { reportError } from '../../utils/errors.js';
 import { relativeDayLabel, timeAgo } from '../../utils/dates.js';
 import { cx, haptic, modKey } from '../../utils/utils.js';
@@ -69,13 +71,20 @@ function TaskEditorModal({ req, open }) {
     loadContent('task', req.taskId)
       .then((c) => alive && setDesc({ loaded: true, doc: c ? parseDocJson(c.json) : null }))
       .catch((e) => {
-        reportError(e, t('errors.loadDescription'));
-        if (alive) setDesc({ loaded: true, doc: null });
+        if (!isOfflineUnavailable(e)) reportError(e, t('errors.loadDescription'));
+        // no editor then: an empty one would replace the real description when saved
+        if (alive) setDesc({ loaded: true, doc: null, failed: true });
       });
     return () => {
       alive = false;
     };
   }, [req.taskId, desc.loaded]);
+
+  // the connection came back: load it again
+  const online = useSync((s) => s.online);
+  useEffect(() => {
+    if (online && desc.failed) setDesc({ loaded: false, doc: null });
+  }, [online, desc.failed]);
 
   // the task was deleted somewhere else
   useEffect(() => {
@@ -335,7 +344,15 @@ function TaskEditorModal({ req, open }) {
       </div>
 
       <div className="task-modal__desc">
-        ${desc.loaded
+        ${desc.failed
+          ? html`
+              <div className="content-unavailable">
+                <${CloudOff} size=${16} />
+                <span className="grow">${t('offline.descriptionUnavailable')}</span>
+                <${Button} size="sm" variant="ghost" onClick=${() => setDesc({ loaded: false, doc: null })}>${t('offline.retry')}</${Button}>
+              </div>
+            `
+          : desc.loaded
           ? html`
               <${RichEditor}
                 compact

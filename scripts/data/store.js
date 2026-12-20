@@ -9,6 +9,7 @@ import { setLanguage, t } from '../i18n/index.js';
 import { reportError } from '../utils/errors.js';
 import { db } from './firebase.js';
 import { toAgendaItem, toProject, toSettings, toTag, toTask } from './converters.js';
+import { watchQueue } from './sync.js';
 
 let unsubs = [];
 let agendaUnsub = null;
@@ -41,10 +42,19 @@ export const useData = create((set, get) => {
       if (get().uid === uid) return;
       get().stop();
       set({ uid, loaded: initialLoaded });
+      let first = true;
       const sub = (name, map) =>
         onSnapshot(
           collection(db, paths.collection(uid, name)),
-          (snap) => set((s) => ({ [name]: snap.docs.map(map), loaded: { ...s.loaded, [name]: true } })),
+          (snap) => {
+            set((s) => ({ [name]: snap.docs.map(map), loaded: { ...s.loaded, [name]: true } }));
+            // Firestore now works as this user: see whether changes from an earlier session
+            // (e.g. made offline) are still waiting to be sent
+            if (first) {
+              first = false;
+              watchQueue();
+            }
+          },
           (e) => reportError(e, t('errors.loadData')),
         );
       unsubs = [

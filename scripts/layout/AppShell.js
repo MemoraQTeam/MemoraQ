@@ -1,4 +1,4 @@
-import { html, useMemo } from '../../libs/react.js';
+import { html, useMemo, useState } from '../../libs/react.js';
 import { NavLink, useLocation, useNavigate } from '../../libs/react-router.js';
 import { AnimatePresence, motion } from '../../libs/motion.js';
 import { CalendarDays, FolderKanban, Moon, Search, Settings, Sun } from '../../libs/icons.js';
@@ -11,6 +11,7 @@ import { useAuth } from '../features/auth/auth.js';
 import { openPalette } from '../ui/uiStore.js';
 import { Kbd } from '../ui/misc.js';
 import { Logo } from '../ui/Logo.js';
+import { SyncNotices, SyncStatus } from './SyncStatus.js';
 
 /** Main sections (label = i18n key). */
 const NAV = [
@@ -59,6 +60,8 @@ function Sidebar() {
   const todayCount = useTodayPending();
   const location = useLocation();
   const user = useAuth((s) => s.user);
+  // the account photo comes from Google: offline it can't load
+  const [photoFailed, setPhotoFailed] = useState(false);
   const active = useMemo(
     () =>
       projects
@@ -117,10 +120,18 @@ function Sidebar() {
         ${!active.length && html`<p className="sidebar__empty">${t('nav.noActiveProjects')}</p>`}
       </div>
 
+      <${SyncStatus} placement="sidebar" />
+
       <div className="sidebar__footer">
         <${NavLink} to="/settings" className=${({ isActive }) => cx('sidebar__settings tap', isActive && 'is-active')}>
-          ${user?.photoURL
-            ? html`<img src=${user.photoURL} alt="" className="avatar avatar--sm" referrerPolicy="no-referrer" />`
+          ${user?.photoURL && !photoFailed
+            ? html`<img
+                src=${user.photoURL}
+                alt=""
+                className="avatar avatar--sm"
+                referrerPolicy="no-referrer"
+                onError=${() => setPhotoFailed(true)}
+              />`
             : html`<${Settings} size=${17} />`}
           <span className="truncate">${t('nav.settings')}</span>
         </${NavLink}>
@@ -187,6 +198,8 @@ export function AppShell({ children }) {
       <${Sidebar} />
       <main className="shell__main">${children}</main>
       <${BottomNav} />
+      <${SyncStatus} placement="floating" />
+      <${SyncNotices} />
     </div>
   `;
 }

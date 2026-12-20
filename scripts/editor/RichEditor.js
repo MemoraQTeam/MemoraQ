@@ -15,9 +15,9 @@ import {
   useEditor,
 } from '../../libs/tiptap.js';
 import { AnimatePresence, motion } from '../../libs/motion.js';
-import { Bold, ExternalLink, Italic, Link2, Trash2, Copy } from '../../libs/icons.js';
+import { Bold, ExternalLink, Italic, Link2, Pencil, Trash2, Copy } from '../../libs/icons.js';
 import { isYoutubeUrl } from '../core/index.js';
-import { cx, modKey } from '../utils/utils.js';
+import { copyToClipboard, cx, modKey } from '../utils/utils.js';
 import { t } from '../i18n/index.js';
 import { useIsMobile } from '../hooks/useMediaQuery.js';
 import { Modal } from '../ui/Modal.js';
@@ -32,6 +32,7 @@ import { MobileToolbar } from './MobileToolbar.js';
 import { MediaImage, MediaYoutube, MEDIA_TYPES, setMediaAttrs } from './Media.js';
 import { ALIGN_OPTIONS, MediaToolbar, SIZE_OPTIONS } from './MediaToolbar.js';
 import { useBlockSelect } from './BlockSelect.js';
+import { LinkDialog, LinkDisplay, LinkPrompt, typeOutsideLink } from './Links.js';
 
 /**
  * Rich text editor (Tiptap). Content is ProseMirror JSON.
@@ -94,6 +95,7 @@ export function RichEditor({
           node.type.name === 'heading' ? t('editor.headingPlaceholder') : node.type.name === 'paragraph' ? placeholderText : '',
       }),
       CharacterCount,
+      LinkDisplay,
       Indent,
       SlashCommand.configure({ onRequest: (k) => requestRef.current(k) }),
     ],
@@ -113,14 +115,20 @@ export function RichEditor({
       // keep the cursor clear of the sticky toolbar (top) and the phone editing bar (bottom)
       scrollThreshold: { top: 96, bottom: 120, left: 0, right: 0 },
       scrollMargin: { top: 96, bottom: 120, left: 0, right: 0 },
-      handleClick: (_view, _pos, event) => {
-        const a = event.target.closest('a');
-        if (a && (event.metaKey || event.ctrlKey)) {
+      // a click on a link opens the link dialog; Ctrl/⌘+click opens the page
+      handleClick: (view, _pos, event) => {
+        const a = event.target.closest?.('a[href]');
+        if (!a || !view.dom.contains(a)) return false;
+        if (event.metaKey || event.ctrlKey) {
           window.open(a.href, '_blank', 'noopener');
           return true;
         }
+        if (event.shiftKey || event.altKey || event.button !== 0 || !view.editable) return false;
+        // after ProseMirror has put the cursor on the link (the dialog edits the link under it)
+        window.setTimeout(() => requestRef.current('link'), 0);
         return false;
       },
+      handleTextInput: typeOutsideLink,
       handlePaste: (view, event) => {
         // pasting a lone YouTube URL embeds the video
         const text = event.clipboardData?.getData('text/plain')?.trim();
@@ -210,7 +218,9 @@ export function RichEditor({
         `,
         document.body,
       )}
-      <${InsertDialog} editor=${editor} kind=${dialog} onClose=${() => setDialog(null)} />
+      <${LinkPrompt} editor=${editor} />
+      <${LinkDialog} editor=${editor} open=${dialog === 'link'} onClose=${() => setDialog(null)} />
+      <${InsertDialog} editor=${editor} kind=${dialog === 'link' ? null : dialog} onClose=${() => setDialog(null)} />
     </div>
   `;
 }
@@ -297,7 +307,28 @@ function editorMenu(e, editor, onRequest) {
   }
 
   const empty = editor.state.selection.empty;
+  const linkEl = e.target.closest('a[href]');
+  const linkItems = linkEl
+    ? [
+        {
+          label: t('editor.linkMenu.edit'),
+          icon: ic(Pencil),
+          onSelect: () => {
+            editor.chain().focus().setTextSelection(editor.view.posAtDOM(linkEl, 0)).run();
+            onRequest('link');
+          },
+        },
+        { label: t('editor.linkMenu.open'), icon: ic(ExternalLink), onSelect: () => window.open(linkEl.href, '_blank', 'noopener') },
+        {
+          label: t('editor.linkMenu.copy'),
+          icon: ic(Copy),
+          onSelect: () => copyToClipboard(linkEl.href).then((ok) => ok && toast(t('editor.linkDialog.copied'), { tone: 'success' })),
+        },
+        '-',
+      ]
+    : [];
   openContextMenu(e, [
+    ...linkItems,
     { label: t('clipboard.cut'), icon: ic(Scissors), hint: `${modKey}+X`, disabled: empty, onSelect: exec('cut') },
     { label: t('common.copy'), icon: ic(Copy), hint: `${modKey}+C`, disabled: empty, onSelect: exec('copy') },
     { label: t('clipboard.paste'), icon: ic(ClipboardPaste), hint: `${modKey}+V`, onSelect: () => pasteFromClipboard(editor, false) },
@@ -312,29 +343,23 @@ function editorMenu(e, editor, onRequest) {
   ]);
 }
 
-/** Dialog to insert or edit a link, an image URL or a YouTube video. */
+/** Dialog to insert an image by URL or a YouTube video (links have their own dialog). */
 function InsertDialog({ editor, kind, onClose }) {
   const [url, setUrl] = useState('');
   const [alt, setAlt] = useState('');
   useEffect(() => {
     if (!kind) return;
     setAlt('');
-    setUrl(kind === 'link' ? (editor.getAttributes('link').href ?? '') : '');
+    setUrl('');
   }, [kind, editor]);
 
   const trimmed = url.trim();
   const normalized = /^[a-z]+:\/\//i.test(trimmed) || !trimmed ? trimmed : `https://${trimmed}`;
-  const editingLink = kind === 'link' && editor.isActive('link');
 
   const submit = () => {
     if (!kind) return;
     const c = editor.chain().focus();
-    if (kind === 'link') {
-      if (!normalized) c.extendMarkRange('link').unsetLink().run();
-      else if (editor.state.selection.empty && !editor.isActive('link'))
-        c.insertContent({ type: 'text', text: alt.trim() || normalized, marks: [{ type: 'link', attrs: { href: normalized } }] }).run();
-      else c.extendMarkRange('link').setLink({ href: normalized }).run();
-    } else if (kind === 'image' && normalized) {
+    if (kind === 'image' && normalized) {
       c.setImage({ src: normalized, alt: alt.trim() || undefined }).run();
     } else if (kind === 'youtube' && normalized) {
       c.setYoutubeVideo({ src: normalized }).run();
@@ -342,7 +367,7 @@ function InsertDialog({ editor, kind, onClose }) {
     onClose();
   };
 
-  const needsText = kind === 'image' || (kind === 'link' && editor.state.selection.empty && !editor.isActive('link'));
+  const needsText = kind === 'image';
 
   return html`
     <${Modal} open=${!!kind} onClose=${onClose} title=${kind ? t(`editor.insert.${kind}`) : ''} size="sm">
@@ -366,28 +391,13 @@ function InsertDialog({ editor, kind, onClose }) {
           <input
             value=${alt}
             onChange=${(e) => setAlt(e.target.value)}
-            placeholder=${kind === 'image' ? t('editor.insert.altText') : t('editor.insert.linkText')}
+            placeholder=${t('editor.insert.altText')}
             className="input"
           />
         `}
         ${kind === 'youtube' && url && !isYoutubeUrl(normalized) && html`<p className="form-error">${t('editor.insert.notYoutube')}</p>`}
         <div className="row row--end">
-          ${editingLink &&
-          html`
-            <${Button} variant="ghost" onClick=${() => window.open(normalized, '_blank', 'noopener')}>${t('editor.insert.open')}</${Button}>
-            <${Button}
-              variant="ghost"
-              onClick=${() => {
-                editor.chain().focus().extendMarkRange('link').unsetLink().run();
-                onClose();
-              }}
-            >
-              ${t('common.remove')}
-            </${Button}>
-          `}
-          <${Button} variant="primary" type="submit" disabled=${!normalized && kind !== 'link'}>
-            ${editingLink ? t('common.save') : t('editor.insert.insert')}
-          </${Button}>
+          <${Button} variant="primary" type="submit" disabled=${!normalized}>${t('editor.insert.insert')}</${Button}>
         </div>
       </form>
     </${Modal}>
